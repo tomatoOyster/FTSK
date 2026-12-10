@@ -239,7 +239,8 @@ FTSK/
 | [PROFILES](docs/PROFILES.md) | 四段与八段的空中格式、公平比较 |
 | [TRANSFER](docs/TRANSFER.md) | FT/1 文件传输格式与恢复条件 |
 | [HARDWARE](docs/HARDWARE.md) | 双电台台架步骤、校频、PER 统计 |
-| [FM](docs/FM.md) | 手台 FM 语音通道上的 FTSK（430–440 MHz） |
+| [FM](docs/FM.md) | 手台 FM 语音通道上的 FTSK（430–440 MHz）：参数、发射/接收、调参、排障 |
+| [AUDIO](docs/AUDIO.md) | 音频层：三种格式、采样换算、接收链与验证方法 |
 | [IMPULSE](docs/IMPULSE.md) | 强脉冲干扰的故障复现与修复 |
 | [TRACKING](docs/TRACKING.md) | 包内频漂跟踪 |
 | [EQUALIZER](docs/EQUALIZER.md) | 静态多径均衡重试 |
