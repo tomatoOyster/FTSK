@@ -26,7 +26,15 @@ def encode_frame(payload: bytes):
 def decode_body(iq):
     """Decode an aligned, frequency-corrected body. Reject bad padding or CRC."""
     power = energies(np.asarray(iq).reshape(31, 4, N))
-    # Preserve the original soft and slot-normalized decisions in order.
+    return decode_power(power)
+
+
+def decode_power(power):
+    """Decide a (31, 4, 31) segment-energy array. Shared by every receiver.
+
+    Preserve the original soft and slot-normalized decisions in order.
+    """
+    power = np.asarray(power, dtype=np.float64, copy=True)
     payload = _checked_payload(soft_decode(power))
     if payload is not None:
         return payload

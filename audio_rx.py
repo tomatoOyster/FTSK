@@ -1,0 +1,98 @@
+"""h 倍拉伸的 FTSK-4 声学接收机：每个单音持续 h 个周期（32h 采样），用于有房间混响的真实链路。
+
+空口波形每个单音只有 1 个周期（250 µs）；2 ms 的单音在房间里会被混响糊掉。把每个单音拉长到
+h 个周期、频率保持不变，判决所需的 31 个频点仍在原来位置：32h 点 FFT 的 (k-15)*h bin 就是
+第 k 个音。因此同步、判决、CRC 逻辑与 receiver.py 完全一致，只是窗口长度乘 h。
+"""
+import numpy as np
+from frame import FRAME_SAMPLES, HEADER, N, decode_power
+from receiver import Packet
+
+AUDIO_RATE = 16_000       # 48 kHz 录音 ÷ 3
+GRID_HZ = 500.0
+RADIUS = 64               # 相邻候选的抑制半径（采样）
+
+
+def header(h):
+    """16 个 32 采样的同步音各自重复 h 次，得到 512h 采样的相关模板。"""
+    return np.tile(np.asarray(HEADER).reshape(16, N), (1, h)).ravel()
+
+
+def energies(iq, h):
+    """32h 点 FFT，只取 (k-15)*h 这些 bin；h=1 时与 ftsk_demo.energies 相同。"""
+    n = N*h
+    segment = np.asarray(iq).reshape(31, 4, n)
+    spectrum = np.fft.fft(segment, axis=-1)
+    bins = ((np.arange(31) - 15)*h) % n
+    return np.abs(spectrum[..., bins])**2
+
+
+class AudioReceiver:
+    """整段离线解码。h=1 即标准空口波形，h>1 为抗混响的拉长版本。"""
+
+    def __init__(self, h=1, fs=AUDIO_RATE, span_hz=400.0, step_hz=25.0, threshold=0.055):
+        if h < 1:
+            raise ValueError('h 至少为 1')
+        self.h = int(h)
+        self.fs = float(fs)
+        self.header = header(self.h)
+        self.frame = FRAME_SAMPLES*self.h
+        self.threshold = threshold
+        offsets = np.arange(-span_hz, span_hz + 0.5*step_hz, step_hz)
+        t = 2j*np.pi*np.arange(self.header.size)/self.fs
+        self.templates = self.header*np.exp(offsets[:, None]*t)
+        self.offsets = offsets
+
+    def _search(self, iq):
+        n, m = len(iq), self.header.size
+        count = n - m + 1
+        if count <= 0:
+            return []
+        nfft = 1 << (n + m - 1).bit_length()
+        data = np.fft.fft(iq, nfft)
+        filters = np.fft.fft(self.templates[:, ::-1].conj(), nfft, axis=1)
+        corr = np.fft.ifft(filters*data, axis=1)[:, m-1:m-1+count]
+        power = np.abs(corr)**2
+        bins = power.argmax(axis=0)
+        cumulative = np.r_[0.0, np.cumsum(np.abs(iq)**2)]
+        energy = cumulative[m:] - cumulative[:-m]
+        scores = np.divide(power[bins, np.arange(count)], energy*np.vdot(self.header, self.header).real,
+                           out=np.zeros(count), where=energy > 0)
+        candidates = []
+        for i in np.flatnonzero(scores >= self.threshold):
+            lo = max(0, i - RADIUS)
+            if i == lo + scores[lo:i+RADIUS+1].argmax():
+                candidates.append((int(i), float(self.offsets[bins[i]])))
+        return candidates
+
+    def _decode(self, iq, start, coarse):
+        raw = iq[start:start+self.frame]
+        if len(raw) < self.frame:
+            return None
+        m = self.header.size
+        t = 2j*np.pi*np.arange(m)/self.fs
+        residual = raw[:m]*self.header.conj()*np.exp(-coarse*t)
+        size = 1 << 15
+        spectrum = np.fft.fft(residual, n=size)
+        offsets = np.arange(-32, 33)
+        best = offsets[np.abs(spectrum[offsets]).argmax()]
+        freq = float(coarse + best*self.fs/size)
+        corrected = raw*np.exp(-2j*np.pi*freq*np.arange(self.frame)/self.fs)
+        payload = decode_power(energies(corrected[m:], self.h))
+        if payload is None:
+            return None
+        return Packet(start, freq, payload)
+
+    def decode(self, iq):
+        """返回所有 CRC 通过的包，按出现顺序；不会重复接受同一帧。"""
+        iq = np.asarray(iq, dtype=np.complex128)
+        packets = []
+        accepted = 0
+        for start, coarse in self._search(iq):
+            if start < accepted:
+                continue
+            packet = self._decode(iq, start, coarse)
+            if packet is not None:
+                packets.append(packet)
+                accepted = start + self.frame
+        return packets

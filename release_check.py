@@ -7,6 +7,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
+VERSION = 'FTSK v0.0.3-demo'
 SUBDIRS = {'docs': {'.md'},
            'tests': {'.py'},
            'examples': {'.bin', '.cf32'},
@@ -34,7 +35,7 @@ def create(path):
             buf=p.read_bytes()
             manifest[rel]=hashlib.sha256(buf).hexdigest()
             z.writestr(rel,buf)
-        z.writestr('MANIFEST.json', json.dumps({'version':'FTSK v0.0.2-demo','sha256':manifest},indent=2))
+        z.writestr('MANIFEST.json', json.dumps({'version':VERSION,'sha256':manifest},indent=2))
     return verify(path)
 
 

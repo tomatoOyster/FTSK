@@ -1,15 +1,15 @@
 # FTSK  频迹键控收发机
 
-**v0.0.2-demo** · Python ≥ 3.10 · 仅依赖 NumPy
+**v0.0.3-demo** · Python ≥ 3.10 · NumPy（麦克风采集可选安装 sounddevice）
 
-[![version](https://img.shields.io/badge/version-v0.0.2--demo-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-v0.0.3--demo-blue)](CHANGELOG.md)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB)](requirements.txt)
-[![tests](https://img.shields.io/badge/tests-59%20passed-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-68%20passed-brightgreen)](tests/)
 [![radio](https://img.shields.io/badge/physical%20RF-not%20yet%20measured-lightgrey)](docs/HARDWARE.md)
 
-频迹键控（Frequency Trajectory Shift Keying，FTSK）是一种频率轨迹调制：**一个符号由多段等长单音组成，信息同时编码在起始频点和各段之间的跳频规律里**。本仓库是它的可运行物理层参考实现——从比特、波形、同步接收，一直到文件传输和软件无线电接口。
+频迹键控（Frequency Trajectory Shift Keying，FTSK）是一种频率轨迹调制：**一个符号由多段等长单音组成，信息同时编码在起始频点和各段之间的跳频规律里**。本仓库是它的可运行物理层参考实现——从比特、波形、同步接收，一直到文件传输、声学链路和软件无线电接口。
 
-> **这是演示版，不是定型产品。** 全部结果来自合成 IQ 与内存设备回环；尚未用两台实体电台测量接收灵敏度、占用带宽、通信距离或法规符合性。能力与缺口见 [验收记录](docs/ACCEPTANCE.md)。
+> **这是演示版，不是定型产品。** 结果来自合成 IQ、内存设备回环与音频仿真；声学与 FM 链路只做过台式机扬声器/麦克风代理，**尚未用实体电台测量**接收灵敏度、占用带宽、通信距离或法规符合性。能力与缺口见 [验收记录](docs/ACCEPTANCE.md)。
 
 ---
 
@@ -56,7 +56,26 @@ python demo_cn.py
 # 2. 传一个真实文件（编码 → 盲收 → 校验）
 python ftsk.py file encode README.md message.cf32
 python ftsk.py file decode message.cf32 recovered.md
+
+# 3. 听听一帧数据长什么样（4 kHz 音格降到 500 Hz，渲染并播放 WAV）
+python audio_demo.py 嗡嗡嗡
+
+# 4. 外放可解码音频，让麦克风把它解回来（声学链路需可选安装 sounddevice）
+python -m pip install sounddevice
+python audio_demo.py "你好 FTSK" --carrier 8000
+python audio_decode.py --seconds 8 --device 19 --gain 4
 ```
+文字会切成带序号的 29 字节段（每 4 段配 1 段异或校验，丢 1 段可修回），解码端按序号重排并打印整句；收不齐时会指出缺第几段，录音时长取“音频时长 + 2 秒”。
+
+手台 FM 链路（430–440 MHz）：音频必须挤进电台 300–3000 Hz 的语音通道，用 `--fm` 预设
+（音格 80 Hz、载波 1600 Hz、占用 400–2800 Hz、每音 4 周期 = 50 ms）：
+
+```powershell
+python audio_demo.py "BA3RZL FTSK FM 测试" --fm     # 生成并外放，手机对着手台麦克风，按住 PTT
+python audio_decode.py --fm --seconds 20            # 手台耳机口接声卡，录音并解码
+```
+
+代价是速率：256 bit/帧 ÷ 7 s ≈ 37 bit/s（`--cycles 2` 可到约 73 bit/s）。操作步骤、调制度与常见问题见 [FM 操作](docs/FM.md)。
 
 第二条命令中，接收端只看连续复数采样，不知道包从哪里开始，自行搜索 ±6 kHz 载波频偏、解出 32 字节载荷、重组文件，并用 SHA-256 校验后才发布 `recovered.md`。
 
@@ -104,6 +123,7 @@ python ftsk.py --help
 | 包内 PAPR 中位数 | 4.21 dB |
 | 单路快速接收吞吐（本机） | 约 2.43 倍实时 |
 | 文件恢复 | 100 KiB / 5764 帧，主动擦除 640 帧后仍逐字节还原 |
+| 手台 FM 语音通道净速率 | 约 37 bit/s（400–2800 Hz，每音 50 ms） |
 
 ---
 
@@ -119,6 +139,10 @@ FTSK/
 ├── frame.py                帧结构、比特打包、CRC、载荷判决
 ├── receiver.py             连续流盲同步接收机
 ├── ftsk_demo.py            单符号调制/解调基础实现
+├── audio_demo.py           把一帧 FTSK 降到可听频段（WAV + 轨迹图）
+├── audio_decode.py         从麦克风或 WAV 解 FTSK（可选依赖 sounddevice）
+├── audio_link.py           音频链路探针与到达率统计
+├── audio_rx.py             h 周期/单音的声学接收机（抗房间混响）
 ├── profiles.py             FTSK-4 / FTSK-8 双速率
 ├── transfer.py             变长文件传输（FT/1）
 ├── radio.py                SoapySDR 单包收发
@@ -134,7 +158,7 @@ FTSK/
 ├── release_check.py        发布包构建与校验
 │
 ├── docs/                   全部说明文档
-├── tests/                  59 项回归测试
+├── tests/                  68 项回归测试
 ├── examples/               参考载荷与参考 IQ
 ├── fixtures/               历史版本归档（用于回归对照）
 ├── evidence/               长跑记录、验收日志
@@ -190,9 +214,11 @@ FTSK/
 - 512 个符号的无噪声 IQ 往返、61,440 种单段错判、3,072 种双段擦除恢复
 - 未知起点、随机初相、±6 kHz 频偏、分块长度任意时的连续流盲收
 - 50 分钟长跑与每档 1,200 包的误包率统计
-- 59 项 Python 回归 + 4 组 C++ 互通测试，可在干净解压目录一键复验
+- 68 项 Python 回归 + 4 组 C++ 互通测试，可在干净解压目录一键复验
 - 设备滤波带边损失的真实反例（0/96）与修复（24/24）
 - 文件级 SHA-256 校验、原子发布、硬链接别名与 fsync 失败的输入保护
+- 声学链路：1 周期/音必失、8 周期/音可解；文本分段重排与异或校验修复
+- FM 语音通道预设经仿真链（300–3000 Hz 带通、预加重/去加重、限幅、20 dB SNR）验证
 
 **未验证**
 
@@ -200,6 +226,7 @@ FTSK/
 - 频谱仪上的实际占用带宽、杂散与法规符合性
 - 与 LoRa 在相同带宽/速率/能量下的对比
 - 多节点组网、重传、加密与身份认证（本版均未实现）
+- 手台 FM 实机链路（调制度、静噪、各机型音频滤波差异）
 
 ---
 
@@ -212,6 +239,7 @@ FTSK/
 | [PROFILES](docs/PROFILES.md) | 四段与八段的空中格式、公平比较 |
 | [TRANSFER](docs/TRANSFER.md) | FT/1 文件传输格式与恢复条件 |
 | [HARDWARE](docs/HARDWARE.md) | 双电台台架步骤、校频、PER 统计 |
+| [FM](docs/FM.md) | 手台 FM 语音通道上的 FTSK（430–440 MHz） |
 | [IMPULSE](docs/IMPULSE.md) | 强脉冲干扰的故障复现与修复 |
 | [TRACKING](docs/TRACKING.md) | 包内频漂跟踪 |
 | [EQUALIZER](docs/EQUALIZER.md) | 静态多径均衡重试 |
@@ -225,7 +253,7 @@ FTSK/
 ## 复现与测试
 
 ```powershell
-python -m unittest discover -v      # 59 项回归
+python -m unittest discover -v      # 68 项回归
 python selftest.py                  # 参考向量 + 文件收发自检
 python bench/waterfall.py --out bench/waterfall-new.json   # 误包率曲线（约 5 分钟）
 g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic cpp/ftsk.cpp -o cpp/ftsk.exe   # 见 cpp/README.md
@@ -237,4 +265,4 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic cpp/ftsk.cpp -o cpp/ftsk.exe   # 见
 
 ## 版本与许可
 
-当前版本 **v0.0.2-demo**，变更见 [CHANGELOG](CHANGELOG.md)。仓库尚未声明开源许可证，默认保留所有权利；如需复用请先联系作者。物理层设计可自由用于研究与评估，但**投入使用前必须自行完成射频合规与安全评估**。
+当前版本 **v0.0.3-demo**，变更见 [CHANGELOG](CHANGELOG.md)。仓库尚未声明开源许可证，默认保留所有权利；如需复用请先联系作者。物理层设计可自由用于研究与评估，但**投入使用前必须自行完成射频合规与安全评估**。
