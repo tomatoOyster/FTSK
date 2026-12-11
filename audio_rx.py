@@ -6,7 +6,7 @@ h 个周期、频率保持不变，判决所需的 31 个频点仍在原来位�
 """
 import numpy as np
 from binascii import crc_hqx
-from frame import FRAME_SAMPLES, HEADER, N, decode_power
+from frame import FRAME_SAMPLES, HEADER, HEADER_TONES, N, decode_power
 from ftsk_demo import soft_decode
 from receiver import Packet
 
@@ -32,9 +32,10 @@ def energies(iq, h):
 class AudioReceiver:
     """整段离线解码。h=1 即标准空口波形，h>1 为抗混响的拉长版本。"""
 
-    def __init__(self, h=1, fs=AUDIO_RATE, span_hz=400.0, step_hz=25.0, threshold=0.03):
-        # 门限比空口接收机（0.055）低：音频是离线解码，且 CRC 会拒掉所有假候选；
-        # 实测 0.03 在 -20 dB 音频 SNR 下把 8/8 帧全部收回，纯噪声 60 s 仍 0 候选。
+    def __init__(self, h=1, fs=AUDIO_RATE, span_hz=400.0, step_hz=25.0, threshold=0.018):
+        # 门限按“插值后的相关峰”给。0.03 会拒掉起点落在采样点之间的帧（分数偏移 0.6–0.8
+        # 时峰高掉 1.5–2 dB）：第 4、5 帧只有 32%/45% 能被找到；0.018 把它们收回到 ~100%，
+        # 纯噪声 60 s 在 0.018 下仍是 0 候选，后面还有 CRC 把关。
         if h < 1:
             raise ValueError('h 至少为 1')
         self.h = int(h)
@@ -85,6 +86,39 @@ class AudioReceiver:
                 candidates.append((int(i), float(self.offsets[bins[i]]), float(delta[i])))
         return candidates
 
+    def _phase_timing(self, iq, start):
+        """用 16 个同步音的相位斜率估计帧起点的分数偏移（单位：采样）。
+
+        延迟 τ 在频域是线性相位 −2πfτ，所以把每个同步音的实测相位减去设计相位后
+        对频率拟合直线，斜率就能给出 τ。比相关峰的抛物线插值精确得多。
+        """
+        h = self.h
+        L = 32*h
+        x = iq[start-2:start+self.header.size+2]
+        if len(x) < self.header.size + 1:
+            return None
+        fs = self.fs
+        df = fs/32.0
+        local = x[2:]                      # local[0] 是名义起点
+        freqs = np.array([(int(t)-15)*df for t in HEADER_TONES])
+        phases = np.zeros(16)
+        amps = np.zeros(16)
+        for k in range(16):
+            n = np.arange(k*L, (k+1)*L)
+            if n[-1] >= len(local):
+                return None
+            a = np.dot(local[n], np.exp(-2j*np.pi*freqs[k]*n/fs))
+            phases[k] = np.angle(a)
+            amps[k] = abs(a)
+        if amps.min() <= 0:
+            return None
+        # 设计相位：每个同步音紧接上一个，相位连续
+        design = 2*np.pi*np.cumsum(np.r_[0.0, freqs[:-1]*L/fs])
+        y = np.angle(np.exp(1j*(phases - design)))
+        slope = np.polyfit(freqs, y, 1)[0]
+        tau = -slope*fs/(2*np.pi)
+        return float(tau) if np.isfinite(tau) and abs(tau) <= 1.5 else None
+
     def _front_end(self, iq, start, coarse, delta=0.0):
         """把一帧对齐到分数采样点，估计残余频偏，返回已纠频的帧。"""
         extra = 2 if abs(delta) > 0.05 else 0
@@ -126,7 +160,8 @@ class AudioReceiver:
         for start, coarse, delta in self._search(iq):
             if start < accepted:
                 continue
-            packet = self._decode(iq, start, coarse, delta)
+            tau = self._phase_timing(iq, start)
+            packet = self._decode(iq, start, coarse, delta if tau is None else tau)
             if packet is not None:
                 packets.append(packet)
                 accepted = start + self.frame
@@ -155,7 +190,8 @@ class AudioReceiver:
         for start, coarse, delta in self._search(iq):
             if start < accepted:
                 continue
-            got = self._front_end(iq, start, coarse, delta)
+            tau = self._phase_timing(iq, start)
+            got = self._front_end(iq, start, coarse, delta if tau is None else tau)
             if got is None:
                 continue
             freq, corrected = got
@@ -187,7 +223,8 @@ class AudioReceiver:
         for start, coarse, delta in self._search(iq):
             if start < accepted:
                 continue
-            got = self._front_end(iq, start, coarse, delta)
+            tau = self._phase_timing(iq, start)
+            got = self._front_end(iq, start, coarse, delta if tau is None else tau)
             if got is None:
                 continue
             freq, corrected = got
