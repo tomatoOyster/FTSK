@@ -15,23 +15,29 @@ class FramingTests(unittest.TestCase):
     def test_short_text_single_frame(self):
         archive = frames('hi')
         self.assertEqual(len(archive), 1)
-        self.assertEqual(archive[0][0], 0xF7)
+        self.assertEqual(archive[0][0], 0xF9)
 
     def test_parity_follows_each_group(self):
-        archive = frames('A'*(29*5))          # 5 段数据 → 2 个校验段
+        archive = frames('A'*(27*5))          # 5 段数据 → 2 个校验段
         magics = [frame[0] for frame in archive]
-        self.assertEqual(magics, [0xF7]*4 + [0xF8] + [0xF7] + [0xF8])
+        self.assertEqual(magics, [0xF9]*4 + [0xFB] + [0xF9] + [0xFB])
         self.assertEqual(len(archive), 7)
 
     def test_parity_is_xor_of_group(self):
-        archive = frames('B'*(29*3))          # 3 段数据 + 1 校验
-        data = [a[3:] for a in archive if a[0] == 0xF7]
-        check = [a for a in archive if a[0] == 0xF8][0]
-        expected = np.bitwise_xor.reduce(np.frombuffer(b''.join(data), np.uint8).reshape(-1, 29), axis=0)
-        self.assertEqual(list(check[3:]), list(expected))
+        archive = frames('B'*(27*3))          # 3 段数据 + 1 校验
+        data = [a[5:] for a in archive if a[0] == 0xF9]
+        check = [a for a in archive if a[0] == 0xFB][0]
+        expected = np.bitwise_xor.reduce(np.frombuffer(b''.join(data), np.uint8).reshape(-1, 27), axis=0)
+        self.assertEqual(list(check[5:]), list(expected))
 
     def test_no_parity_option(self):
         self.assertEqual(len(frames('A'*60, parity=False)), 3)
+
+    def test_message_id_depends_on_text(self):
+        first, second = frames('同样的话'), frames('同样的话')
+        self.assertEqual(first[0][1:3], second[0][1:3])
+        self.assertNotEqual(frames('另一句')[0][1:3], first[0][1:3])
+        self.assertEqual(len(first[0][1:3]), 2)
 
 
 class ReassemblyTests(unittest.TestCase):
@@ -55,6 +61,30 @@ class ReassemblyTests(unittest.TestCase):
         summary = reassemble(damaged)
         self.assertIsNone(summary['text'])
         self.assertEqual(summary['missing'], [0, 1])
+
+    def test_different_ids_do_not_mix(self):
+        one = frames('第一条消息' * 3)
+        other = frames('第二条消息' * 3)
+        summary = reassemble(one + other)
+        self.assertIn(summary['text'], (('第一条消息' * 3).rstrip('\x00'),
+                                        ('第二条消息' * 3).rstrip('\x00')))
+
+    def test_merge_across_receptions(self):
+        import tempfile
+        import merge
+        text = 'merge across receptions ' * 4
+        archive = frames(text)
+        data = [a for a in archive if a[0] == 0xF9]
+        head = reassemble(data[:len(data)//2])
+        tail = reassemble(data[len(data)//2:])
+        self.assertIsNone(head['text'])
+        self.assertIsNone(tail['text'])
+        with tempfile.TemporaryDirectory() as tmp:
+            first = merge.merge(tmp, head['id'], head['total'], head['chunks'])
+            second = merge.merge(tmp, tail['id'], tail['total'], tail['chunks'])
+        from audio_decode import summarize
+        result = summarize(bytes.fromhex(head['id']), head['total'], second)
+        self.assertEqual(result['text'], text)
 
 
 class ReceiverTests(unittest.TestCase):

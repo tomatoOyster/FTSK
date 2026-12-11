@@ -6,6 +6,7 @@ audio_decode.py 解出后能重排成整句。
 """
 import argparse
 import json
+from binascii import crc_hqx
 from pathlib import Path
 import wave
 
@@ -18,20 +19,26 @@ from receiver import Receiver
 AUDIO_RATE = 48_000
 GRID_HZ = 500.0          # 4000 Hz 音格 / 8
 TONE_MS = 250.0          # 空口上每个单音的时长（32 采样 @ 128 kS/s）
-MAGIC = 0xF7             # 可解码文本帧：[magic][序号][总段数][29 字节文字]
-PARITY_MAGIC = 0xF8      # 校验帧：[magic][组号][总段数][29 字节异或]
+MAGIC = 0xF7             # 旧格式（无消息 ID）：[magic][序号][总段数][29 字节文字]
+PARITY_MAGIC = 0xF8      # 旧格式校验帧：[magic][组号][总段数][29 字节异或]
+MAGIC_ID = 0xF9          # 新格式：[magic][ID 2B][序号][总段数][27 字节文字]
+PARITY_MAGIC_ID = 0xFB   # 新格式校验帧：[magic][ID 2B][组号][总段数][27 字节异或]
 PARITY_GROUP = 4         # 每 4 段数据配 1 段异或校验
 TEXT_BYTES = 29
+ID_BYTES = 2
+HEADER_BYTES = 1 + ID_BYTES + 2      # magic + ID + 段号 + 总段数
 
 
-def frames(text, parity=True, fec=None):
+def frames(text, parity=True, fec=None, msg_id=None):
     """切段并可选加异或校验；每组 4 段，丢任意 1 段都能被校验段修回来。
 
-    fec 为 None 时每段 29 字节；给定 fec 编码器时按它的用户容量收窄（Hamming(7,4)
-    是 13 字节、Hamming(15,11) 是 18 字节），最后整帧再做 FEC 编码。
+    每帧带 2 字节消息 ID（默认取整段文字的 CRC-16），这样不同消息的段不会互相
+    串台，同一个消息多次接收时也能按键合并。fec 为 None 时每段 27 字节；给定
+    fec 编码器时按它的用户容量再收窄（Hamming(7,4) 11 字节、Hamming(15,11) 16 字节）。
     """
     codec = fec if isinstance(fec, fecmod.HammingCodec) else fecmod.get(fec)
-    size = TEXT_BYTES if codec is None else codec.user - 3
+    capacity = (TEXT_BYTES + 3) if codec is None else codec.user   # 32 或 FEC 的用户容量
+    size = capacity - HEADER_BYTES
     if size < 1:
         raise ValueError('FEC 容量太小，放不下帧头')
     raw = text.encode('utf8')
@@ -39,7 +46,9 @@ def frames(text, parity=True, fec=None):
     if len(parts) > 255:
         raise ValueError('一段文字最多 255 段（约 7 KiB）')
     total = len(parts)
-    out = [bytes([MAGIC, i, total]) + part.ljust(size, b'\x00')
+    ident = crc_hqx(raw, 0xffff) if msg_id is None else int(msg_id) & 0xFFFF
+    id_bytes = ident.to_bytes(ID_BYTES, 'big')
+    out = [bytes([MAGIC_ID]) + id_bytes + bytes([i, total]) + part.ljust(size, b'\x00')
            for i, part in enumerate(parts)]
     if parity and total >= 2:
         blocks = []
@@ -48,9 +57,10 @@ def frames(text, parity=True, fec=None):
             last = min(first + PARITY_GROUP, total)
             acc = bytearray(size)
             for i in range(first, last):
-                for k, byte in enumerate(out[i][3:]):
+                for k, byte in enumerate(out[i][HEADER_BYTES:]):
                     acc[k] ^= byte
-            blocks.append(bytes([PARITY_MAGIC, group, total]) + bytes(acc))
+            blocks.append(bytes([PARITY_MAGIC_ID]) + id_bytes
+                          + bytes([group, total]) + bytes(acc))
         merged = []
         for i, frame in enumerate(out):
             merged.append(frame)

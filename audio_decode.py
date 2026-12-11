@@ -12,35 +12,70 @@ from pathlib import Path
 
 import numpy as np
 import fec as fecmod
+import merge as mergemod
 from audio_rx import AudioReceiver
 
 RATE = 48_000
-MAGIC = 0xF7              # 与 audio_demo.frames 一致
+MAGIC = 0xF7              # 旧格式：无消息 ID
 PARITY_MAGIC = 0xF8
+MAGIC_ID = 0xF9           # 新格式：带 2 字节消息 ID
+PARITY_MAGIC_ID = 0xFB
 PARITY_GROUP = 4
+HEADER_BYTES = 5
 
 
-def reassemble(payloads):
-    """把带序号的文本帧拼回原文，缺一段时尝试用异或校验段修复。"""
-    data, parity = {}, {}
+def _records(payloads):
+    """解析载荷，兼容带消息 ID 与不带 ID 两种格式。"""
+    data, parity = [], []
     for payload in payloads:
         if len(payload) < 4:
             continue
-        if payload[0] == MAGIC:
+        tag = payload[0]
+        if tag == MAGIC:
             index, total = payload[1], payload[2]
-            if total < 1 or index >= total:
-                continue
-            data.setdefault(total, {}).setdefault(index, payload[3:])
-        elif payload[0] == PARITY_MAGIC:
+            if total >= 1 and index < total:
+                data.append((b'', total, index, payload[3:]))
+        elif tag == MAGIC_ID and len(payload) >= HEADER_BYTES:
+            ident, index, total = payload[1:3], payload[3], payload[4]
+            if total >= 1 and index < total:
+                data.append((ident, total, index, payload[5:]))
+        elif tag == PARITY_MAGIC:
             group, total = payload[1], payload[2]
-            if total < 1:
-                continue
-            parity.setdefault(total, {}).setdefault(group, payload[3:])
+            if total >= 1:
+                parity.append((b'', total, group, payload[3:]))
+        elif tag == PARITY_MAGIC_ID and len(payload) >= HEADER_BYTES:
+            ident, group, total = payload[1:3], payload[3], payload[4]
+            if total >= 1:
+                parity.append((ident, total, group, payload[5:]))
+    return data, parity
+
+
+def summarize(ident, total, chunks, repaired=()):
+    """由“段号 -> 字节”生成统一的结果描述。"""
+    chunks = dict(chunks)
+    missing = [i for i in range(total) if i not in chunks]
+    if missing:
+        return dict(id=ident.hex(), total=total, got=len(chunks), missing=missing,
+                    repaired=list(repaired), chunks=chunks, text=None)
+    body = b''.join(chunks[i] for i in range(total)).rstrip(b'\x00')
+    return dict(id=ident.hex(), total=total, got=len(chunks), missing=[],
+                repaired=list(repaired), chunks=chunks,
+                text=body.decode('utf8', 'replace'))
+
+
+def reassemble(payloads):
+    """把同一条消息的段拼回原文；缺一段时用异或校验段修复。不同消息 ID 不会串台。"""
+    data, parity = _records(payloads)
     if not data:
         return None
-    total, chunks = max(data.items(), key=lambda item: len(item[1]))
+    groups = {}
+    for ident, total, index, chunk in data:
+        groups.setdefault((ident, total), {}).setdefault(index, chunk)
+    (ident, total), chunks = max(groups.items(), key=lambda item: len(item[1]))
     chunks, repaired = dict(chunks), []
-    for group, block in parity.get(total, {}).items():
+    for p_ident, p_total, group, block in parity:
+        if (p_ident, p_total) != (ident, total):
+            continue
         span = [i for i in range(group*PARITY_GROUP, min((group+1)*PARITY_GROUP, total))]
         missing = [i for i in span if i not in chunks]
         if len(missing) == 1:                      # 一组只丢一段才能修
@@ -51,13 +86,7 @@ def reassemble(payloads):
                         acc[k] ^= byte
             chunks[missing[0]] = bytes(acc)
             repaired.append(missing[0])
-    missing = [i for i in range(total) if i not in chunks]
-    if missing:
-        return dict(total=total, got=len(chunks), missing=missing, repaired=repaired,
-                    chunks=dict(chunks), text=None)
-    payload = b''.join(chunks[i] for i in range(total)).rstrip(b'\x00')
-    return dict(total=total, got=len(chunks), missing=[], repaired=repaired,
-                chunks=dict(chunks), text=payload.decode('utf8', 'replace'))
+    return summarize(ident, total, chunks, repaired)
 
 
 def resample_fft(x, fs_out):
@@ -158,6 +187,8 @@ def main():
     p.add_argument('--gain', type=float, default=1.0, help='录音增益，麦克风太小声时放大')
     p.add_argument('--play', type=Path, help='开始录音时同时播放这个 WAV（自测用）')
     p.add_argument('--save', type=Path, help='把这次录音存成 WAV')
+    p.add_argument('--merge', type=Path, metavar='DIR',
+                   help='按消息 ID 把多次接收的段存到 DIR 并取并集（默认不启用）')
     p.add_argument('--list-devices', action='store_true', help='列出输入设备后退出')
     a = p.parse_args()
     carrier = a.carrier if a.carrier is not None else (1600.0 if a.fm else 8000.0)
@@ -237,6 +268,16 @@ def main():
                   '3) 用了 --fec 的话两端必须选同一种。',
                   file=sys.stderr)
         summary = reassemble(payloads)
+        if a.merge and summary:
+            merged = mergemod.merge(a.merge, summary['id'], summary['total'], summary['chunks'])
+            before = summary['got']
+            summary = summarize(bytes.fromhex(summary['id']), summary['total'], merged,
+                                summary['repaired'])
+            if a.merge and summary['got'] != before:
+                print(f'合并：本次 {before} 段，历史累计 {summary["got"]}/{summary["total"]} 段'
+                      f'（{a.merge}）')
+        if summary:
+            print(f'消息 ID：{summary["id"]}')
         unique = list(dict.fromkeys(row['payload'] for row in rows))
         if summary and summary['text'] is not None:
             print(f'重组：{summary["total"]} 段全部到齐（收到 {summary["got"]} 个不同段）')
@@ -263,9 +304,11 @@ def main():
 
 
 def _text(payload):
-    """非分帧载荷是 32 字节文字补片，按 UTF-8 尽力显示；分帧载荷由 reassemble 处理。"""
-    if len(payload) == 32 and payload[0] in (MAGIC, PARITY_MAGIC):
-        return ''
+    """分帧载荷只显示文字部分（新格式 5 字节帧头，旧格式 3 字节）；其余按 UTF-8 尽力显示。"""
+    if len(payload) >= HEADER_BYTES and payload[0] in (MAGIC_ID, PARITY_MAGIC_ID):
+        return payload[HEADER_BYTES:].rstrip(b'\x00').decode('utf8', 'ignore')
+    if len(payload) >= 4 and payload[0] in (MAGIC, PARITY_MAGIC):
+        return payload[3:].rstrip(b'\x00').decode('utf8', 'ignore')
     return payload.rstrip(b'\x00').decode('utf8', 'ignore')
 
 

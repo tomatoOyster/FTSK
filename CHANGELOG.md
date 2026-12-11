@@ -13,6 +13,10 @@
   FEC，明文走帧级 CRC、FEC 走外层 CRC，一次同步搜索完成，不需要两端约定。手动 `off/hamming74/
   hamming1511` 强制单一模式，优先级高于 auto。发射端 `--fec auto` 等同发明文。
 - 新增 `AudioReceiver.decode_all()`；`decode_raw()` 保留给强制 FEC 模式。
+- 音频帧头加入 2 字节消息 ID（`0xF9`/`0xFB` 新格式，文字每段 27 字节）：不同消息不再串台，
+  `--merge DIR` 可按 ID 把多次接收的段存盘取并集，缺段由异或校验补齐。旧格式（`0xF7`/`0xF8`）
+  仍能解码；新发射端只发新格式，空中时间增加约 7%。
+- 新增 `merge.py`；测试 75 → 78 项（消息 ID 隔离、跨次合并、奇偶布局）。
 - 新增 `fec.py`；`AudioReceiver.decode_raw` 供 FEC 模式取原始码字；`frames(..., fec=...)` 按码率收窄分段。
 - 测试 69 → 73 项。
 

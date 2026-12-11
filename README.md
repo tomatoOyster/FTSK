@@ -408,7 +408,7 @@ FTSK/
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
 | `audio_demo.py` | 生成可听 WAV（预览/8 kHz/FM/加噪） | `--fm` `--carrier` `--grid-hz` `--cycles` `--noise-db` `--no-parity` `--fec` |
-| `audio_decode.py` | 麦克风或 WAV → 文字 | `--fm` `--wav` `--seconds` `--device` `--gain` `--fec` `--list-devices` |
+| `audio_decode.py` | 麦克风或 WAV → 文字 | `--fm` `--wav` `--seconds` `--device` `--gain` `--fec` `--merge` `--list-devices` |
 | `audio_link.py` | 编号探针与到达率 | `tx` / `rx` `--count` `--cycles` |
 
 每个模块也能单独运行，例如 `python modem.py demo --frames 100 --snr -3 --cfo 4000`。
@@ -465,6 +465,22 @@ FTSK/
 手动 `--fec off|hamming74|hamming1511` 强制单一模式，优先级高于自动。发射端默认 `auto`（即发明文），
 只有手动 `--fec hamming1511` 才真正编码。判定依据是**内容**而非 CRC：发射端对 FEC 帧也会算帧级 CRC，
 两种帧的 CRC 都有效，区别只在载荷首字节是不是帧头标记。
+
+### 消息 ID 与跨次合并
+
+每帧带 2 字节消息 ID（取整段文字的 CRC-16），所以不同消息的段不会串台，而**同一句话发多遍**时可以按键合并：
+
+```powershell
+# 第一次没解全，第二次再解，缺的段会从历史里补上
+python audio_decode.py --fm --seconds 20 --merge sound/merged
+python audio_decode.py --fm --seconds 20 --merge sound/merged
+```
+
+`--merge DIR` 把每次收到的段按 ID 存成 `DIR/<ID>.json` 并取并集；同一 ID 的段只增不减，总段数变了
+说明 ID 碰撞或换了消息，自动重新开始。这样 −13 dB 下单次只有约 15% 全文的情况，可以靠 3–5 次接收凑齐。
+
+代价是每段文字从 29 字节减到 27（FEC 下 16/21 减到 11/16），空中时间多约 7%。旧格式（无 ID）仍可解码，
+新发射端只发新格式。
 
 帧级 CRC 与 FEC 互斥——PHY 的 CRC 保护的是编码后的 32 字节，任何比特错都会整帧拒收，所以
 FEC 模式下接收端只查 7 位填充位、把码字原样取出来纠错，最后由外层 CRC 决定取舍。

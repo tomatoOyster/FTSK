@@ -126,9 +126,11 @@ class AudioReceiver:
         def looks_plain(block):
             if block[0] == 0xFA:                    # 探针帧
                 return True
-            if block[0] not in (0xF7, 0xF8):        # 文本帧 / 校验帧
-                return False
-            return block[2] >= 1 and block[1] < block[2]
+            if block[0] in (0xF7, 0xF8):            # 旧格式：文本帧 / 校验帧
+                return block[2] >= 1 and block[1] < block[2]
+            if block[0] in (0xF9, 0xFB):            # 新格式：带 2 字节消息 ID
+                return len(block) >= 5 and block[4] >= 1 and block[3] < block[4]
+            return False
 
         iq = np.asarray(iq, dtype=np.complex128)
         out = []
