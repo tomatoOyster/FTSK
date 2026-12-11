@@ -4,7 +4,7 @@
 
 [![version](https://img.shields.io/badge/version-v0.0.4--demo-blue)](CHANGELOG.md)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB)](requirements.txt)
-[![tests](https://img.shields.io/badge/tests-69%20passed-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-73%20passed-brightgreen)](tests/)
 [![radio](https://img.shields.io/badge/physical%20RF-not%20yet%20measured-lightgrey)](docs/HARDWARE.md)
 
 **频迹键控**（Frequency Trajectory Shift Keying，FTSK）是一种频率轨迹调制：一个符号由多段等长单音组成，
@@ -407,8 +407,8 @@ FTSK/
 
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
-| `audio_demo.py` | 生成可听 WAV（预览/8 kHz/FM/加噪） | `--fm` `--carrier` `--grid-hz` `--cycles` `--noise-db` `--no-parity` |
-| `audio_decode.py` | 麦克风或 WAV → 文字 | `--fm` `--wav` `--seconds` `--device` `--gain` `--list-devices` |
+| `audio_demo.py` | 生成可听 WAV（预览/8 kHz/FM/加噪） | `--fm` `--carrier` `--grid-hz` `--cycles` `--noise-db` `--no-parity` `--fec` |
+| `audio_decode.py` | 麦克风或 WAV → 文字 | `--fm` `--wav` `--seconds` `--device` `--gain` `--fec` `--list-devices` |
 | `audio_link.py` | 编号探针与到达率 | `tx` / `rx` `--count` `--cycles` |
 
 每个模块也能单独运行，例如 `python modem.py demo --frames 100 --snr -3 --cfo 4000`。
@@ -453,6 +453,24 @@ FTSK/
 
 两条硬约束：31 个音要跨 30Δ，所以 Δ 决定占用宽度；接收端按“32 采样/单音”做 FFT，所以复基带采样率
 必须等于 32Δ。`--cycles` 控制每音的周期数（时间换鲁棒性），`--fm` 是载波/音格/周期的组合预设。
+
+### 可选帧内 FEC
+
+`--fec hamming74|hamming1511`（默认 `off`）把每帧的 32 字节换成交织 Hamming 码字：用户数据从
+32 字节降到 16（Hamming(7,4)）或 21 字节（Hamming(15,11)），能纠正每帧一个 9 比特符号突发。
+码字按列交织，一个符号错误被摊成 9 个码字各错 1 比特，正好在纠错能力内；纠错后再用外层 CRC-16 判定。
+
+帧级 CRC 与 FEC 互斥——PHY 的 CRC 保护的是编码后的 32 字节，任何比特错都会整帧拒收，所以
+FEC 模式下接收端只查 7 位填充位、把码字原样取出来纠错，最后由外层 CRC 决定取舍。
+
+| 带内 SNR | 无 FEC | Hamming(7,4) | Hamming(15,11) |
+|---:|---|---|---|
+| −12 dB | **29.6 B/帧** | 16.0 | 20.5 |
+| −13 dB | 16.8 | 14.8 | **18.4** |
+| −14 dB | 1.6 | **9.6** | 6.8 |
+
+（“有效字节/帧”＝帧成功率 × 每帧用户数据；每档 40 帧。）所以默认关闭：−12 dB 以上无 FEC 更快，
+只有 −13 dB 附近 Hamming(15,11) 反超，−14 dB 以下才需要更重的码。两端必须选同一种。
 
 ![单音长度对比](docs/img/tones.png)
 
@@ -564,7 +582,7 @@ FTSK/
 ## 复现与测试
 
 ```powershell
-python -m unittest discover -v      # 69 项回归
+python -m unittest discover -v      # 73 项回归
 python selftest.py                  # 参考向量 + 文件收发自检
 python bench/waterfall.py --out bench/waterfall-new.json   # 误包率曲线（约 5 分钟）
 python bench/figures.py             # 重新生成 README 插图

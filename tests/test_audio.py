@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 
 import audio_rx
+import fec
 from audio_decode import reassemble
 from audio_demo import AUDIO_RATE, build, frames
 from ftsk_demo import BOOK, N, energies, transmit
@@ -80,6 +81,52 @@ class ReceiverTests(unittest.TestCase):
         iq, fs = audio_to_iq(audio, 8000.0, 500.0)
         packet = audio_rx.AudioReceiver(2, fs=fs, span_hz=fs/64, step_hz=fs/512).decode(iq)
         self.assertEqual(reassemble([p.payload for p in packet])['text'], text)
+
+
+class FecTests(unittest.TestCase):
+    """可选 FEC：默认不开，开了以后能纠一个符号（9 比特）的突发。"""
+
+    def test_codec_roundtrip(self):
+        rng = np.random.default_rng(3)
+        for name in ('hamming74', 'hamming1511'):
+            codec = fec.get(name)
+            data = rng.integers(0, 256, codec.user, dtype=np.uint8).tobytes()
+            payload = codec.encode(data)
+            self.assertEqual(len(payload), 32)
+            ok, got, fixed = codec.decode(payload)
+            self.assertTrue(ok, name)
+            self.assertEqual(got, data, name)
+            self.assertEqual(fixed, 0, name)
+
+    def test_corrects_nine_bit_burst(self):
+        rng = np.random.default_rng(5)
+        for name in ('hamming74', 'hamming1511'):
+            codec = fec.get(name)
+            data = rng.integers(0, 256, codec.user, dtype=np.uint8).tobytes()
+            bits = np.unpackbits(np.frombuffer(codec.encode(data), dtype=np.uint8))
+            bits[40:49] ^= 1                       # 一个 9 比特的符号错误
+            ok, got, fixed = codec.decode(np.packbits(bits).tobytes())
+            self.assertTrue(ok, name)
+            self.assertEqual(got, data, name)
+            self.assertEqual(fixed, 9, name)
+
+    def test_audio_end_to_end(self):
+        from audio_decode import audio_to_iq
+        text = 'FEC end to end'
+        codec = fec.get('hamming1511')
+        parts = frames(text, fec=codec)
+        audio, _ = build(parts, 1, 0.05, 80.0, 1600.0)
+        iq, fs = audio_to_iq(audio, 1600.0, 80.0)
+        payloads = []
+        for raw in audio_rx.AudioReceiver(4, fs=fs, span_hz=fs/64, step_hz=fs/512).decode_raw(iq):
+            ok, data, _ = codec.decode(raw)
+            if ok:
+                payloads.append(data)
+        self.assertEqual(reassemble(payloads)['text'], text)
+
+    def test_unknown_codec_rejected(self):
+        with self.assertRaises(ValueError):
+            fec.get('turbo')
 
 
 if __name__ == '__main__':

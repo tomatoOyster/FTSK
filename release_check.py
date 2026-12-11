@@ -7,7 +7,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = 'FTSK v0.0.4-demo'
+VERSION = 'FTSK v0.0.5-demo'
 SUBDIRS = {'docs': {'.md'},
            'docs/img': {'.png'},
            'tests': {'.py'},

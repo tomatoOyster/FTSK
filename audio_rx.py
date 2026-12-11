@@ -6,6 +6,7 @@ h 个周期、频率保持不变，判决所需的 31 个频点仍在原来位�
 """
 import numpy as np
 from frame import FRAME_SAMPLES, HEADER, N, decode_power
+from ftsk_demo import soft_decode
 from receiver import Packet
 
 AUDIO_RATE = 16_000       # 48 kHz 录音 ÷ 3
@@ -112,3 +113,34 @@ class AudioReceiver:
                 packets.append(packet)
                 accepted = start + self.frame
         return packets
+
+    def decode_raw(self, iq):
+        """FEC 模式用：只查 7 位填充位、不查 CRC，返回每帧的 32 字节载荷。
+
+        FEC 的外层 CRC-16 在纠错之后才校验，所以这里必须先把可能出错的码字原样交出去。
+        """
+        iq = np.asarray(iq, dtype=np.complex128)
+        out = []
+        accepted = 0
+        for start, coarse in self._search(iq):
+            if start < accepted:
+                continue
+            raw = iq[start:start+self.frame]
+            if len(raw) < self.frame:
+                continue
+            m = self.header.size
+            t = 2j*np.pi*np.arange(m)/self.fs
+            residual = raw[:m]*self.header.conj()*np.exp(-coarse*t)
+            size = 1 << 15
+            spectrum = np.fft.fft(residual, n=size)
+            offsets = np.arange(-32, 33)
+            best = offsets[np.abs(spectrum[offsets]).argmax()]
+            freq = float(coarse + best*self.fs/size)
+            corrected = raw*np.exp(-2j*np.pi*freq*np.arange(self.frame)/self.fs)
+            symbols = soft_decode(energies(corrected[m:], self.h))
+            bits = ((symbols[:, None] >> np.arange(8, -1, -1)) & 1).ravel()
+            if bits[-7:].any():
+                continue
+            out.append(np.packbits(bits[:-7]).tobytes()[:32])
+            accepted = start + self.frame
+        return out

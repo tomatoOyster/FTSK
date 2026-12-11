@@ -10,6 +10,7 @@ from pathlib import Path
 import wave
 
 import numpy as np
+import fec as fecmod
 from ftsk_demo import BOOK
 from frame import FRAME_SAMPLES, HEADER_TONES, encode_frame, pack_symbols
 from receiver import Receiver
@@ -23,21 +24,29 @@ PARITY_GROUP = 4         # 每 4 段数据配 1 段异或校验
 TEXT_BYTES = 29
 
 
-def frames(text, parity=True):
-    """切段并可选加异或校验；每组 4 段，丢任意 1 段都能被校验段修回来。"""
+def frames(text, parity=True, fec=None):
+    """切段并可选加异或校验；每组 4 段，丢任意 1 段都能被校验段修回来。
+
+    fec 为 None 时每段 29 字节；给定 fec 编码器时按它的用户容量收窄（Hamming(7,4)
+    是 13 字节、Hamming(15,11) 是 18 字节），最后整帧再做 FEC 编码。
+    """
+    codec = fec if isinstance(fec, fecmod.HammingCodec) else fecmod.get(fec)
+    size = TEXT_BYTES if codec is None else codec.user - 3
+    if size < 1:
+        raise ValueError('FEC 容量太小，放不下帧头')
     raw = text.encode('utf8')
-    parts = [raw[i:i+TEXT_BYTES] for i in range(0, len(raw), TEXT_BYTES)] or [b'']
+    parts = [raw[i:i+size] for i in range(0, len(raw), size)] or [b'']
     if len(parts) > 255:
         raise ValueError('一段文字最多 255 段（约 7 KiB）')
     total = len(parts)
-    out = [bytes([MAGIC, i, total]) + part.ljust(TEXT_BYTES, b'\x00')
+    out = [bytes([MAGIC, i, total]) + part.ljust(size, b'\x00')
            for i, part in enumerate(parts)]
     if parity and total >= 2:
         blocks = []
         for group in range((total + PARITY_GROUP - 1)//PARITY_GROUP):
             first = group*PARITY_GROUP
             last = min(first + PARITY_GROUP, total)
-            acc = bytearray(TEXT_BYTES)
+            acc = bytearray(size)
             for i in range(first, last):
                 for k, byte in enumerate(out[i][3:]):
                     acc[k] ^= byte
@@ -49,6 +58,8 @@ def frames(text, parity=True):
                 merged.append(blocks.pop(0))
         merged.extend(blocks)          # 最后不满 4 段的那一组
         out = merged
+    if codec is not None:
+        out = [codec.encode(frame) for frame in out]
     return out
 
 
@@ -271,6 +282,9 @@ def main():
                    help='可解码音频每个单音的周期数；默认 8（--fm 时 4），1 为原始比例')
     p.add_argument('--no-parity', action='store_true',
                    help='不加异或校验段（默认每 4 段配 1 段校验，丢 1 段可修复）')
+    p.add_argument('--fec', choices=['off', 'hamming74', 'hamming1511'], default='off',
+                   help='帧内前向纠错（默认关）：hamming74 每帧 16 字节、hamming1511 每帧 21 字节；'
+                        '解码端必须带同样的 --fec')
     p.add_argument('--noise-db', type=float, default=None,
                    help='给成品加高斯白噪声，按信号占用带宽内的信噪比给（0 = 带内等功率）')
     p.add_argument('--out', type=Path, default=Path('sound'))
@@ -312,7 +326,10 @@ def main():
     if a.noise_db is not None:
         stem += f'-noise{a.noise_db:g}dB'
     try:
-        parts = frames(a.text, parity=not a.no_parity) if carrier else payloads(a.text)
+        codec = fecmod.get(a.fec)
+        parts = frames(a.text, parity=not a.no_parity, fec=codec) if carrier else payloads(a.text)
+        if codec is not None:
+            stem += f'-fec{codec.name}'
         audio, marks = build(parts, a.repeat, dwell/1000.0, grid, carrier)
         if a.noise_db is not None:
             band = 30*grid if carrier else 15*grid      # 信号占用的音频宽度
