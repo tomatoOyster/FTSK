@@ -153,15 +153,23 @@ def build(parts, repeat, dwell_s, grid=GRID_HZ, carrier=0.0,
     return 0.7*audio/peak, np.asarray(marks)
 
 
-def add_noise(audio, snr_db, seed=0):
-    """按有效信号段的 RMS 加入高斯白噪声；0 dB 即噪声与信号等功率。"""
+def add_noise(audio, snr_db, seed=0, band_hz=2400.0):
+    """加入高斯白噪声，snr_db 指**信号占用带宽内**的信噪比。
+
+    白噪声铺满 0–24 kHz，而 FTSK 只占 band_hz 宽。若按总功率定标，同一个数字
+    会因为带宽不同而差 10log10(24000/band_hz) dB（2.4 kHz 时差 10 dB）。这里
+    先按带内噪声功率求白噪总功率，再铺到整个频带，标签才和“信号有多强”一致。
+    """
     peak = float(np.abs(audio).max())
     active = np.abs(audio) > 0.01*peak
     if not active.any():
         raise ValueError('信号为空，无法定义信噪比')
+    if not 0 < band_hz < AUDIO_RATE/2:
+        raise ValueError('band_hz 需在 0..24 kHz 之间')
     rms = float(np.sqrt(np.mean(audio[active]**2)))
     noise = np.random.default_rng(seed).normal(size=len(audio))
-    noise *= rms/10**(snr_db/20.0)
+    # 带内噪声功率 = 总功率 × band_hz/(fs/2)
+    noise *= rms/10**(snr_db/20.0)*np.sqrt((AUDIO_RATE/2)/band_hz)
     mixed = audio + noise
     peak = float(np.abs(mixed).max())
     if peak > 0.98:
@@ -264,7 +272,7 @@ def main():
     p.add_argument('--no-parity', action='store_true',
                    help='不加异或校验段（默认每 4 段配 1 段校验，丢 1 段可修复）')
     p.add_argument('--noise-db', type=float, default=None,
-                   help='给成品加高斯白噪声，按有效信号段信噪比给（0 = 等功率）')
+                   help='给成品加高斯白噪声，按信号占用带宽内的信噪比给（0 = 带内等功率）')
     p.add_argument('--out', type=Path, default=Path('sound'))
     p.add_argument('--no-play', action='store_true')
     p.add_argument('--no-png', action='store_true')
@@ -307,7 +315,8 @@ def main():
         parts = frames(a.text, parity=not a.no_parity) if carrier else payloads(a.text)
         audio, marks = build(parts, a.repeat, dwell/1000.0, grid, carrier)
         if a.noise_db is not None:
-            audio = add_noise(audio, a.noise_db)
+            band = 30*grid if carrier else 15*grid      # 信号占用的音频宽度
+            audio = add_noise(audio, a.noise_db, band_hz=band)
         iq = baseband(parts, repeat=a.repeat)
         got = verify(iq)
         if not all(q in got for q in parts):

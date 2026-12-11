@@ -31,7 +31,7 @@ def tx(args):
     parts = [probe(s, args.count, text) for s in range(args.count)]
     audio, marks = build(parts, args.repeat, args.cycles/args.grid, args.grid, args.carrier)
     if args.noise_db is not None:
-        audio = add_noise(audio, args.noise_db)
+        audio = add_noise(audio, args.noise_db, band_hz=30*args.grid)
     out = args.out or Path('sound/link.wav')
     save_wav(out, audio)
     print(f'已生成 {out}：{args.count} 个探针 × {args.repeat} 遍，'

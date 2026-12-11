@@ -67,7 +67,7 @@ class ReceiverTests(unittest.TestCase):
         from audio_link import parse, probe
         parts = [probe(i, 3) for i in range(3)]
         audio, _ = build(parts, 1, 0.05, 80.0, 1600.0)
-        noisy = add_noise(audio, -20.0, seed=1)
+        noisy = add_noise(audio, -10.0, seed=1)          # 带内 −10 dB，实测 100%
         iq, fs = audio_to_iq(noisy, 1600.0, 80.0)
         packets = audio_rx.AudioReceiver(4, fs=fs, span_hz=fs/64, step_hz=fs/512).decode(iq)
         self.assertEqual({parse(p.payload) for p in packets}, {0, 1, 2})
