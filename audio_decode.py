@@ -52,10 +52,11 @@ def reassemble(payloads):
             repaired.append(missing[0])
     missing = [i for i in range(total) if i not in chunks]
     if missing:
-        return dict(total=total, got=len(chunks), missing=missing, repaired=repaired, text=None)
+        return dict(total=total, got=len(chunks), missing=missing, repaired=repaired,
+                    chunks=dict(chunks), text=None)
     payload = b''.join(chunks[i] for i in range(total)).rstrip(b'\x00')
     return dict(total=total, got=len(chunks), missing=[], repaired=repaired,
-                text=payload.decode('utf8', 'replace'))
+                chunks=dict(chunks), text=payload.decode('utf8', 'replace'))
 
 
 def resample_fft(x, fs_out):
