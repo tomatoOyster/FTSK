@@ -61,6 +61,17 @@ class ReceiverTests(unittest.TestCase):
         body = transmit(pack_symbols(bytes(32))).astype(np.complex128).ravel()
         self.assertLess(np.abs(audio_rx.energies(body, 1) - energies(body.reshape(31, 4, N))).max(), 1e-6)
 
+    def test_low_snr_still_decodes(self):
+        from audio_decode import audio_to_iq
+        from audio_demo import add_noise
+        from audio_link import parse, probe
+        parts = [probe(i, 3) for i in range(3)]
+        audio, _ = build(parts, 1, 0.05, 80.0, 1600.0)
+        noisy = add_noise(audio, -20.0, seed=1)
+        iq, fs = audio_to_iq(noisy, 1600.0, 80.0)
+        packets = audio_rx.AudioReceiver(4, fs=fs, span_hz=fs/64, step_hz=fs/512).decode(iq)
+        self.assertEqual({parse(p.payload) for p in packets}, {0, 1, 2})
+
     def test_audio_roundtrip(self):
         text = 'audio roundtrip'
         audio, _ = build(frames(text), 1, 0.004, 500.0, 8000.0)
