@@ -180,9 +180,9 @@ def main():
     p.add_argument('--grid-hz', type=float, default=None, help='发射端音格，默认 500 Hz（--fm 时 80）')
     p.add_argument('--cycles', type=int, default=None,
                    help='每个单音的周期数，必须与发射端一致；默认 8（--fm 时 4）')
-    p.add_argument('--fec', choices=['auto', 'off', 'hamming74', 'hamming1511'], default='auto',
+    p.add_argument('--fec', choices=['auto', 'off', 'hamming74', 'hamming1511', 'rs'], default='auto',
                    help='默认 auto：每帧先试明文 CRC，失败再试 FEC，自动判断发射端用哪种；'
-                        'off/hamming74/hamming1511 为强制指定，优先于 auto')
+                        'off/hamming74/hamming1511/rs 为强制指定，优先于 auto')
     p.add_argument('--device', help='输入设备名或编号（sounddevice 的查询结果）')
     p.add_argument('--gain', type=float, default=1.0, help='录音增益，麦克风太小声时放大')
     p.add_argument('--play', type=Path, help='开始录音时同时播放这个 WAV（自测用）')
@@ -225,7 +225,8 @@ def main():
         fec_fixed = 0
         kinds = {}
         if a.fec == 'auto':
-            pairs = receiver.decode_all(iq, [fecmod.CODECS['hamming1511'],
+            pairs = receiver.decode_all(iq, [fecmod.CODECS['rs'],
+                                             fecmod.CODECS['hamming1511'],
                                              fecmod.CODECS['hamming74']])
             payloads = [payload for payload, _ in pairs]
             for _, kind in pairs:

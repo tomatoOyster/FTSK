@@ -36,7 +36,7 @@ def frames(text, parity=True, fec=None, msg_id=None):
     串台，同一个消息多次接收时也能按键合并。fec 为 None 时每段 27 字节；给定
     fec 编码器时按它的用户容量再收窄（Hamming(7,4) 11 字节、Hamming(15,11) 16 字节）。
     """
-    codec = fec if isinstance(fec, fecmod.HammingCodec) else fecmod.get(fec)
+    codec = fec if hasattr(fec, 'user') else fecmod.get(fec)
     capacity = (TEXT_BYTES + 3) if codec is None else codec.user   # 32 或 FEC 的用户容量
     size = capacity - HEADER_BYTES
     if size < 1:
@@ -292,9 +292,9 @@ def main():
                    help='可解码音频每个单音的周期数；默认 8（--fm 时 4），1 为原始比例')
     p.add_argument('--no-parity', action='store_true',
                    help='不加异或校验段（默认每 4 段配 1 段校验，丢 1 段可修复）')
-    p.add_argument('--fec', choices=['auto', 'off', 'hamming74', 'hamming1511'], default='auto',
+    p.add_argument('--fec', choices=['auto', 'off', 'hamming74', 'hamming1511', 'rs'], default='auto',
                    help='帧内前向纠错：auto（默认，等同 off，接收端会自己识别）或强制 hamming74/'
-                        'hamming1511；手动指定优先于自动')
+                        'hamming1511/rs；手动指定优先于自动')
     p.add_argument('--noise-db', type=float, default=None,
                    help='给成品加高斯白噪声，按信号占用带宽内的信噪比给（0 = 带内等功率）')
     p.add_argument('--out', type=Path, default=Path('sound'))

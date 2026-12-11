@@ -158,6 +158,36 @@ class FecTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fec.get('turbo')
 
+    def test_rs_roundtrip_and_correction(self):
+        codec = fec.get('rs')
+        rng = np.random.default_rng(11)
+        data = rng.integers(0, 256, codec.user, dtype=np.uint8).tobytes()
+        payload = codec.encode(data)
+        self.assertEqual(len(payload), 32)
+        ok, got, fixed = codec.decode(payload)
+        self.assertTrue(ok)
+        self.assertEqual(got, data)
+        for count in (1, 2, 3, 4):
+            broken = bytearray(payload)
+            for index in rng.choice(32, count, replace=False):
+                broken[index] ^= int(rng.integers(1, 256))
+            ok, got, fixed = codec.decode(bytes(broken))
+            self.assertTrue(ok, count)
+            self.assertEqual(got, data, count)
+            self.assertEqual(fixed, count, count)
+
+    def test_rs_audio_end_to_end(self):
+        from audio_decode import audio_to_iq
+        text = 'RS end to end'
+        codec = fec.get('rs')
+        parts = frames(text, fec=codec)
+        audio, _ = build(parts, 1, 0.05, 80.0, 1600.0)
+        iq, fs = audio_to_iq(audio, 1600.0, 80.0)
+        pairs = audio_rx.AudioReceiver(4, fs=fs, span_hz=fs/64, step_hz=fs/512).decode_all(
+            iq, [codec])
+        self.assertEqual({kind for _, kind in pairs}, {'rs'})
+        self.assertEqual(reassemble([p for p, _ in pairs])['text'], text)
+
     def test_auto_detects_plain(self):
         from audio_decode import audio_to_iq
         parts = frames('auto detect plain')

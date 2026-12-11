@@ -21,6 +21,8 @@ from binascii import crc_hqx
 
 import numpy as np
 
+import rs
+
 PAYLOAD_BITS = 256
 CRC_BYTES = 2
 
@@ -101,9 +103,41 @@ class HammingCodec:
         return ok, data, fixed
 
 
+class RSCodec:
+    """RS(32,24) over GF(256)：每帧纠最多 4 个错字节，用户数据 22 字节。
+
+    RS 是系统码，编码结果的前 22 字节就是数据本身——直接发的话首字节仍是 0xF9，
+    接收端会把它当明文。这里在编码后异或一个固定掩码：首字节变成非帧头，而按字节
+    异或不会改变“错在第几个字节”，RS 照样能纠。
+    """
+
+    name = 'rs'
+    MASK = bytes((i*0x5A + 0x3C) & 0xFF for i in range(rs.N))
+
+    def __init__(self):
+        self.user = rs.K - CRC_BYTES          # 24 - 2 = 22 字节
+
+    def encode(self, data):
+        if len(data) != self.user:
+            raise ValueError(f'{self.name} 需要 {self.user} 字节，收到 {len(data)}')
+        body = data + crc_hqx(data, 0xffff).to_bytes(CRC_BYTES, 'big')
+        code = rs.encode(body)
+        return bytes(b ^ m for b, m in zip(code, self.MASK))
+
+    def decode(self, payload):
+        code = bytes(b ^ m for b, m in zip(payload, self.MASK))
+        body, fixed = rs.decode(code)
+        if body is None:
+            return False, b'', 0
+        data, crc = body[:self.user], body[self.user:]
+        ok = crc == crc_hqx(data, 0xffff).to_bytes(CRC_BYTES, 'big')
+        return ok, data, fixed
+
+
 CODECS = {
     'hamming74': HammingCodec(7, 'hamming74'),
     'hamming1511': HammingCodec(15, 'hamming1511'),
+    'rs': RSCodec(),
 }
 
 
