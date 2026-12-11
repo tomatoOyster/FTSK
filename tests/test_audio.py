@@ -128,6 +128,29 @@ class FecTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fec.get('turbo')
 
+    def test_auto_detects_plain(self):
+        from audio_decode import audio_to_iq
+        parts = frames('auto detect plain')
+        audio, _ = build(parts, 1, 0.05, 80.0, 1600.0)
+        iq, fs = audio_to_iq(audio, 1600.0, 80.0)
+        rx = audio_rx.AudioReceiver(4, fs=fs, span_hz=fs/64, step_hz=fs/512)
+        pairs = rx.decode_all(iq, [fec.CODECS['hamming1511'], fec.CODECS['hamming74']])
+        self.assertTrue(pairs)
+        self.assertEqual({kind for _, kind in pairs}, {'plain'})
+
+    def test_auto_detects_fec(self):
+        from audio_decode import audio_to_iq
+        codec = fec.get('hamming1511')
+        parts = frames('auto detect fec', fec=codec)
+        audio, _ = build(parts, 1, 0.05, 80.0, 1600.0)
+        iq, fs = audio_to_iq(audio, 1600.0, 80.0)
+        rx = audio_rx.AudioReceiver(4, fs=fs, span_hz=fs/64, step_hz=fs/512)
+        pairs = rx.decode_all(iq, [fec.CODECS['hamming1511'], fec.CODECS['hamming74']])
+        self.assertTrue(pairs)
+        self.assertEqual({kind for _, kind in pairs}, {'hamming1511'})
+        text = reassemble([payload for payload, _ in pairs])['text']
+        self.assertEqual(text, 'auto detect fec')
+
 
 if __name__ == '__main__':
     unittest.main()

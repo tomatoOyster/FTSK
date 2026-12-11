@@ -282,9 +282,9 @@ def main():
                    help='可解码音频每个单音的周期数；默认 8（--fm 时 4），1 为原始比例')
     p.add_argument('--no-parity', action='store_true',
                    help='不加异或校验段（默认每 4 段配 1 段校验，丢 1 段可修复）')
-    p.add_argument('--fec', choices=['off', 'hamming74', 'hamming1511'], default='off',
-                   help='帧内前向纠错（默认关）：hamming74 每帧 16 字节、hamming1511 每帧 21 字节；'
-                        '解码端必须带同样的 --fec')
+    p.add_argument('--fec', choices=['auto', 'off', 'hamming74', 'hamming1511'], default='auto',
+                   help='帧内前向纠错：auto（默认，等同 off，接收端会自己识别）或强制 hamming74/'
+                        'hamming1511；手动指定优先于自动')
     p.add_argument('--noise-db', type=float, default=None,
                    help='给成品加高斯白噪声，按信号占用带宽内的信噪比给（0 = 带内等功率）')
     p.add_argument('--out', type=Path, default=Path('sound'))
@@ -326,7 +326,7 @@ def main():
     if a.noise_db is not None:
         stem += f'-noise{a.noise_db:g}dB'
     try:
-        codec = fecmod.get(a.fec)
+        codec = fecmod.get(None if a.fec == 'auto' else a.fec)
         parts = frames(a.text, parity=not a.no_parity, fec=codec) if carrier else payloads(a.text)
         if codec is not None:
             stem += f'-fec{codec.name}'

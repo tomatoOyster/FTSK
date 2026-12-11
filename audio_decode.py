@@ -151,8 +151,9 @@ def main():
     p.add_argument('--grid-hz', type=float, default=None, help='发射端音格，默认 500 Hz（--fm 时 80）')
     p.add_argument('--cycles', type=int, default=None,
                    help='每个单音的周期数，必须与发射端一致；默认 8（--fm 时 4）')
-    p.add_argument('--fec', choices=['off', 'hamming74', 'hamming1511'], default='off',
-                   help='帧内前向纠错（默认关），必须与发射端一致')
+    p.add_argument('--fec', choices=['auto', 'off', 'hamming74', 'hamming1511'], default='auto',
+                   help='默认 auto：每帧先试明文 CRC，失败再试 FEC，自动判断发射端用哪种；'
+                        'off/hamming74/hamming1511 为强制指定，优先于 auto')
     p.add_argument('--device', help='输入设备名或编号（sounddevice 的查询结果）')
     p.add_argument('--gain', type=float, default=1.0, help='录音增益，麦克风太小声时放大')
     p.add_argument('--play', type=Path, help='开始录音时同时播放这个 WAV（自测用）')
@@ -189,28 +190,45 @@ def main():
         rms = float(np.sqrt(np.mean(np.square(audio)))) if len(audio) else 0.0
         peak = float(np.abs(audio).max()) if len(audio) else 0.0
         iq, fs = audio_to_iq(audio, carrier, grid)
-        codec = fecmod.get(a.fec)
         receiver = AudioReceiver(cycles, fs=fs, span_hz=fs/64, step_hz=fs/512)
         fec_fixed = 0
-        if codec is None:
-            payloads = [pkt.payload for pkt in receiver.decode(iq)]
+        kinds = {}
+        if a.fec == 'auto':
+            pairs = receiver.decode_all(iq, [fecmod.CODECS['hamming1511'],
+                                             fecmod.CODECS['hamming74']])
+            payloads = [payload for payload, _ in pairs]
+            for _, kind in pairs:
+                kinds[kind] = kinds.get(kind, 0) + 1
         else:
-            payloads = []
-            for raw in receiver.decode_raw(iq):
-                ok, data, fixed = codec.decode(raw)
-                if ok:
-                    payloads.append(data)
-                    fec_fixed += fixed
+            codec = fecmod.get(a.fec)
+            if codec is None:
+                payloads = [pkt.payload for pkt in receiver.decode(iq)]
+            else:
+                payloads = []
+                for raw in receiver.decode_raw(iq):
+                    ok, data, fixed = codec.decode(raw)
+                    if ok:
+                        payloads.append(data)
+                        fec_fixed += fixed
         rows = []
         for index, payload in enumerate(payloads):
             text = _text(payload)
             rows.append(dict(start=index, cfo_hz=0.0, payload=payload.hex(), text=text))
         print(f'输入：{source}，{len(audio)/RATE:.2f} 秒，峰值 {peak:.3f}，RMS {rms:.4f}'
               f'（{20*np.log10(max(rms, 1e-12)):.1f} dBFS）')
-        mode = 'CRC 通过' if codec is None else f'FEC {codec.name} 纠错后'
+        if a.fec == 'auto':
+            summary_mode = ('自适应：明文 %d，FEC(15,11) %d，FEC(7,4) %d' %
+                            (kinds.get('plain', 0), kinds.get('hamming1511', 0),
+                             kinds.get('hamming74', 0)))
+            if kinds and 'plain' not in kinds:
+                summary_mode += '（发射端在用 FEC）'
+        elif a.fec == 'off':
+            summary_mode = 'CRC 通过'
+        else:
+            summary_mode = f'FEC {a.fec} 纠错后'
         print(f'下变频 {carrier:g} Hz（音格 {grid:g} Hz）→ {fs:g} Hz 复基带 {len(iq)} 样本，'
-              f'按 {cycles} 周期/单音判决，{mode}的帧：{len(rows)}'
-              + (f'（共修正 {fec_fixed} 比特）' if codec is not None else ''))
+              f'按 {cycles} 周期/单音判决，{summary_mode}，解出帧：{len(rows)}'
+              + (f'（共修正 {fec_fixed} 比特）' if fec_fixed else ''))
         for row in rows:
             print(f'  #{row["start"]:>2}  {row["payload"]}  {row["text"]}')
         if not rows:

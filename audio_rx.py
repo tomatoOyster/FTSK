@@ -5,6 +5,7 @@ h 个周期、频率保持不变，判决所需的 31 个频点仍在原来位�
 第 k 个音。因此同步、判决、CRC 逻辑与 receiver.py 完全一致，只是窗口长度乘 h。
 """
 import numpy as np
+from binascii import crc_hqx
 from frame import FRAME_SAMPLES, HEADER, N, decode_power
 from ftsk_demo import soft_decode
 from receiver import Packet
@@ -113,6 +114,56 @@ class AudioReceiver:
                 packets.append(packet)
                 accepted = start + self.frame
         return packets
+
+    def decode_all(self, iq, codecs=()):
+        """一次搜索里自动判断发射端用的是明文还是 FEC，返回 (payload, kind) 列表。
+
+        判断靠内容而不是 CRC：明文帧的载荷首字节是帧头标记（0xF7/0xF8/0xFA），
+        FEC 帧的载荷是编码后的比特流，首字节几乎不可能恰好是标记且段号合法。
+        明文帧用帧级 CRC 判定；FEC 帧必须**绕过**帧级 CRC（它保护的是编码后的
+        字节，任何错都会先被它拒掉），交给码字纠错后再用外层 CRC 判定。
+        """
+        def looks_plain(block):
+            if block[0] == 0xFA:                    # 探针帧
+                return True
+            if block[0] not in (0xF7, 0xF8):        # 文本帧 / 校验帧
+                return False
+            return block[2] >= 1 and block[1] < block[2]
+
+        iq = np.asarray(iq, dtype=np.complex128)
+        out = []
+        accepted = 0
+        for start, coarse in self._search(iq):
+            if start < accepted:
+                continue
+            raw = iq[start:start+self.frame]
+            if len(raw) < self.frame:
+                continue
+            m = self.header.size
+            t = 2j*np.pi*np.arange(m)/self.fs
+            residual = raw[:m]*self.header.conj()*np.exp(-coarse*t)
+            size = 1 << 15
+            spectrum = np.fft.fft(residual, n=size)
+            offsets = np.arange(-32, 33)
+            best = offsets[np.abs(spectrum[offsets]).argmax()]
+            freq = float(coarse + best*self.fs/size)
+            corrected = raw*np.exp(-2j*np.pi*freq*np.arange(self.frame)/self.fs)
+            symbols = soft_decode(energies(corrected[m:], self.h))
+            bits = ((symbols[:, None] >> np.arange(8, -1, -1)) & 1).ravel()
+            if bits[-7:].any():
+                continue
+            block = np.packbits(bits[:-7]).tobytes()       # 32 字节 + 2 字节 CRC
+            body, crc = block[:32], block[32:]
+            if looks_plain(body) and crc == crc_hqx(body, 0xffff).to_bytes(2, 'big'):
+                out.append((body, 'plain'))
+            else:
+                for codec in codecs:
+                    ok, data, _ = codec.decode(body)
+                    if ok:
+                        out.append((data, codec.name))
+                        break
+            accepted = start + self.frame
+        return out
 
     def decode_raw(self, iq):
         """FEC 模式用：只查 7 位填充位、不查 CRC，返回每帧的 32 字节载荷。
