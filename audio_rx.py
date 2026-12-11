@@ -72,21 +72,32 @@ class AudioReceiver:
         curvature = left - 2*peak + right
         with np.errstate(divide='ignore', invalid='ignore'):
             delta = 0.5*(left - right)/curvature
+        delta[~np.isfinite(delta)] = 0.0
         usable = (curvature < 0) & (np.abs(delta) <= 1)
         peak[usable] -= 0.25*(left[usable] - right[usable])*delta[usable]
+        delta[~usable] = 0.0
         scores = np.divide(peak**2, energy*np.vdot(self.header, self.header).real,
                            out=np.zeros(count), where=energy > 0)
         candidates = []
         for i in np.flatnonzero(scores >= self.threshold):
             lo = max(0, i - RADIUS)
             if i == lo + scores[lo:i+RADIUS+1].argmax():
-                candidates.append((int(i), float(self.offsets[bins[i]])))
+                candidates.append((int(i), float(self.offsets[bins[i]]), float(delta[i])))
         return candidates
 
-    def _decode(self, iq, start, coarse):
-        raw = iq[start:start+self.frame]
+    def _front_end(self, iq, start, coarse, delta=0.0):
+        """把一帧对齐到分数采样点，估计残余频偏，返回已纠频的帧。"""
+        extra = 2 if abs(delta) > 0.05 else 0
+        raw = iq[start:start+self.frame+extra]
         if len(raw) < self.frame:
             return None
+        if extra and len(raw) >= self.frame + 1:
+            # y[n] = raw[n + delta]：把真正起点挪到整数格点上
+            spectrum = np.fft.fft(raw)
+            freq = np.fft.fftfreq(len(raw))
+            raw = np.fft.ifft(spectrum*np.exp(2j*np.pi*freq*delta))[:self.frame]
+        else:
+            raw = raw[:self.frame]
         m = self.header.size
         t = 2j*np.pi*np.arange(m)/self.fs
         residual = raw[:m]*self.header.conj()*np.exp(-coarse*t)
@@ -95,8 +106,14 @@ class AudioReceiver:
         offsets = np.arange(-32, 33)
         best = offsets[np.abs(spectrum[offsets]).argmax()]
         freq = float(coarse + best*self.fs/size)
-        corrected = raw*np.exp(-2j*np.pi*freq*np.arange(self.frame)/self.fs)
-        payload = decode_power(energies(corrected[m:], self.h))
+        return freq, raw*np.exp(-2j*np.pi*freq*np.arange(self.frame)/self.fs)
+
+    def _decode(self, iq, start, coarse, delta=0.0):
+        got = self._front_end(iq, start, coarse, delta)
+        if got is None:
+            return None
+        freq, corrected = got
+        payload = decode_power(energies(corrected[self.header.size:], self.h))
         if payload is None:
             return None
         return Packet(start, freq, payload)
@@ -106,10 +123,10 @@ class AudioReceiver:
         iq = np.asarray(iq, dtype=np.complex128)
         packets = []
         accepted = 0
-        for start, coarse in self._search(iq):
+        for start, coarse, delta in self._search(iq):
             if start < accepted:
                 continue
-            packet = self._decode(iq, start, coarse)
+            packet = self._decode(iq, start, coarse, delta)
             if packet is not None:
                 packets.append(packet)
                 accepted = start + self.frame
@@ -135,22 +152,14 @@ class AudioReceiver:
         iq = np.asarray(iq, dtype=np.complex128)
         out = []
         accepted = 0
-        for start, coarse in self._search(iq):
+        for start, coarse, delta in self._search(iq):
             if start < accepted:
                 continue
-            raw = iq[start:start+self.frame]
-            if len(raw) < self.frame:
+            got = self._front_end(iq, start, coarse, delta)
+            if got is None:
                 continue
-            m = self.header.size
-            t = 2j*np.pi*np.arange(m)/self.fs
-            residual = raw[:m]*self.header.conj()*np.exp(-coarse*t)
-            size = 1 << 15
-            spectrum = np.fft.fft(residual, n=size)
-            offsets = np.arange(-32, 33)
-            best = offsets[np.abs(spectrum[offsets]).argmax()]
-            freq = float(coarse + best*self.fs/size)
-            corrected = raw*np.exp(-2j*np.pi*freq*np.arange(self.frame)/self.fs)
-            symbols = soft_decode(energies(corrected[m:], self.h))
+            freq, corrected = got
+            symbols = soft_decode(energies(corrected[self.header.size:], self.h))
             bits = ((symbols[:, None] >> np.arange(8, -1, -1)) & 1).ravel()
             if bits[-7:].any():
                 continue
@@ -175,22 +184,14 @@ class AudioReceiver:
         iq = np.asarray(iq, dtype=np.complex128)
         out = []
         accepted = 0
-        for start, coarse in self._search(iq):
+        for start, coarse, delta in self._search(iq):
             if start < accepted:
                 continue
-            raw = iq[start:start+self.frame]
-            if len(raw) < self.frame:
+            got = self._front_end(iq, start, coarse, delta)
+            if got is None:
                 continue
-            m = self.header.size
-            t = 2j*np.pi*np.arange(m)/self.fs
-            residual = raw[:m]*self.header.conj()*np.exp(-coarse*t)
-            size = 1 << 15
-            spectrum = np.fft.fft(residual, n=size)
-            offsets = np.arange(-32, 33)
-            best = offsets[np.abs(spectrum[offsets]).argmax()]
-            freq = float(coarse + best*self.fs/size)
-            corrected = raw*np.exp(-2j*np.pi*freq*np.arange(self.frame)/self.fs)
-            symbols = soft_decode(energies(corrected[m:], self.h))
+            freq, corrected = got
+            symbols = soft_decode(energies(corrected[self.header.size:], self.h))
             bits = ((symbols[:, None] >> np.arange(8, -1, -1)) & 1).ravel()
             if bits[-7:].any():
                 continue
