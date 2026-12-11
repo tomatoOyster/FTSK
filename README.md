@@ -33,7 +33,9 @@ FTSK 只用 31 个——代价是一个符号占 4 个时段，收益是任意�
 - [空中接口](#空中接口)
 - [音频接口](#音频接口)
 - [已验证与未验证](#已验证与未验证)
+- [能力边界](#能力边界)
 - [常见问题](#常见问题)
+- [术语表](#术语表)
 - [文档索引](#文档索引)
 - [复现与测试](#复现与测试)
 - [版本与许可](#版本与许可)
@@ -55,6 +57,17 @@ FTSK 只用 31 个——代价是一个符号占 4 个时段，收益是任意�
 - **独立实现**：`cpp/` 下的 C++17 版本，与 Python 逐样本互通。
 
 不包含：加密、身份认证、多节点组网、自动重传调度。
+
+### 我该从哪里开始
+
+| 你想做的事 | 先看 |
+|---|---|
+| 听一听、跑一个 demo | [30 秒上手](#30-秒上手) 第 1–3 步 |
+| 用 Python 直接调物理层 | [用 Python 调用](#用-python-调用) 的两段代码 |
+| 用手机或手台发一段文字 | [音频接口](#音频接口) 与 [FM 操作手册](docs/FM.md) |
+| 接 SDR 收发 | [命令行工具](#命令行工具) 的 `radio` / `radio-file`，以及 [台架验收](docs/HARDWARE.md) |
+| 核对某个数字 | [实测数据](#实测数据) 开头的“复现命令”表 |
+| 改代码、加功能 | [复现与测试](#复现与测试)、`tests/`、[音频层说明](docs/AUDIO.md) |
 
 ---
 
@@ -163,6 +176,41 @@ python audio_decode.py --fm --seconds 20 --device 19 --gain 4
 音频占用 400–2800 Hz、每音 50 ms，净速率约 37 bit/s。完整操作（电平、调制度、TOT、排障）见
 [FM 操作手册](docs/FM.md)。
 
+### 用 Python 调用
+
+命令行之外，物理层就是普通函数，可以直接嵌进自己的程序。**空口**：
+
+```python
+import numpy as np
+from frame import encode_frame
+from receiver import Receiver
+
+payload = b'0123456789abcdef0123456789abcdef'   # 必须是 32 字节
+iq = encode_frame(payload)                      # 4480 个复数采样，35 ms
+rx = Receiver()
+packets = rx.feed(np.pad(iq, (300, 400)))       # 任意起点、任意分块
+assert packets[0].payload == payload            # 起点与频偏都是盲搜的
+```
+
+`rx.feed()` 可以反复喂不同长度的块，只返回这次新解出的包；每个包的 `start` 是绝对采样位置，
+`cfo_hz` 是估计出的载波频偏。
+
+**音频**（不需要声卡，直接对数组操作）：
+
+```python
+from audio_demo import build, frames
+from audio_decode import audio_to_iq, reassemble
+from audio_rx import AudioReceiver
+
+audio, _ = build(frames('你好 FTSK'), 1, 0.05, 80.0, 1600.0)   # 48 kHz 样本
+iq, fs = audio_to_iq(audio, 1600.0, 80.0)                       # 下变频 + 重采样
+packets = AudioReceiver(4, fs=fs, span_hz=fs/64, step_hz=fs/512).decode(iq)
+print(reassemble([p.payload for p in packets])['text'])          # -> 你好 FTSK
+```
+
+写文件、播放、加噪声分别用 `audio_demo.save_wav`、`audio_demo.play`、`audio_demo.add_noise`；
+参数含义见 [音频层说明](docs/AUDIO.md)。
+
 ---
 
 ## 三条链路
@@ -186,6 +234,30 @@ python audio_decode.py --fm --seconds 20 --device 19 --gain 4
 
 以下数字全部由仓库内脚本生成，原始数据在 [bench/](bench/)、[channels/](channels/)、[evidence/](evidence/)。
 声学与 FM 的数字来自仿真和台式机代理，**不是电台实测**。
+
+### 复现命令
+
+| 数据文件 | 重新生成 | 内容 |
+|---|---|---|
+| `bench/waterfall.json` | `python bench/waterfall.py --out bench/waterfall.json` | 每档 1,200 包，约 5 分钟 |
+| `bench/spectral.json` | `python bench/measure.py spectral` | 512 帧的带宽与 PAPR |
+| `bench/timing.json` | `python bench/measure.py timing` | 整段处理耗时 |
+| `bench/channel.json` | `python bench/measure.py channel` | 多径 / 频漂配对 |
+| `bench/correction.json` | `python bench/correction.py` | 频偏校正对照 |
+| `bench/live_budget.json` | `python bench/live_budget.py --output bench/live_budget.json` | 8 ms 块实时预算 |
+| `bench/longfile.json` | `python bench/longfile.py --out bench/longfile.json` | 100 KiB 文件恢复 |
+| `docs/img/*.png` | `python bench/figures.py` | 本页全部插图 |
+
+`bench/measure.py` 会把结果直接写到 `bench/<part>.json`；`correction.py` 同理。
+
+### 怎么读这些图
+
+- **PER 曲线**：纵轴越低越好。−5 dB 时 0.25%，−7 dB 时约 27%——后者就是“能通但很难用”的分界。
+  快速预筛与完整搜索几乎重合，说明预筛没有牺牲正确性。
+- **频谱图**：横轴时间、纵轴频率；青色小点是按码本算出的理想轨迹，点落在亮线上才说明调制正确。
+- **全范围帧错误率**：横轴从 +30 到 −30 dB；底部那些空心三角表示“20 帧里一次都没错”，
+  是为了在 log 轴上显示而画在地板线的，不是 0 错误率的数据点。
+- **吞吐/实时**：倍实时 > 1 表示处理比信号快；右图的块 p99 一旦逼近 8 ms 虚线，实时接收就要靠缓冲。
 
 ### 整包错误率（FTSK-4，每档 1,200 包）
 
@@ -389,6 +461,20 @@ FTSK/
 
 ---
 
+## 能力边界
+
+下面这些不是“没测”，而是本版**有意没做**，列出来避免误解：
+
+| 能力 | 现状 |
+|---|---|
+| 音频流式解码 | 只能整段离线解（FFT 重采样需要整段录音），没有实时流 |
+| 音频自动增益 / 均衡 | 只做峰值归一，没有 AGC、没有频响均衡 |
+| 跨次接收合并 | 分段有编号，可以人工拼；没有自动合并多次录音的段并集 |
+| 音频文件传输 | FT/1 文件协议只走 IQ 通道，尚未接到音频层 |
+| 多节点组网 / 重传调度 | 未实现，一拍一发 |
+| 加密与身份认证 | 未实现；CRC 只防误码，不防篡改 |
+| 自适应速率 | FTSK-4/8 与音频参数都需手动选，没有链路自适应 |
+
 ## 已验证与未验证
 
 **已验证**
@@ -439,6 +525,21 @@ FTSK/
 
 ---
 
+## 术语表
+
+| 术语 | 含义 |
+|---|---|
+| 音（tone） | 一段固定频率的正弦；空口 250 µs（32 采样） |
+| 段（slot） | 一个符号里的一段时间，承载一个频点 |
+| 符号（symbol） | 4 段（FTSK-4）或 8 段（FTSK-8），对应 9 个比特 |
+| 帧（frame） | 16 个同步音 + 31 个符号；4480 采样 / 35 ms |
+| 轨迹（trajectory） | 一个符号 4 段的频点连起来；信息就在这条线里 |
+| 擦除（erasure） | 已知某段坏了但没有值；与“错误”（有错值）性质不同 |
+| 软判决 | 用能量大小而不是硬判频点做决定 |
+| CFO | 载波频偏；盲收窗口 ±6 kHz |
+| FT/1 | 文件传输格式：分块、奇偶修复、SHA-256 |
+| 文本段 | 音频链路里 29 字节的一段文字，带序号与异或校验 |
+
 ## 文档索引
 
 | 文档 | 内容 |
@@ -484,3 +585,26 @@ python release_check.py verify FTSK-0.0.4-source.zip
 
 当前版本 **v0.0.4-demo**，变更见 [CHANGELOG](CHANGELOG.md)。仓库尚未声明开源许可证，默认保留所有权利；
 如需复用请先联系作者。物理层设计可自由用于研究与评估，但**投入使用前必须自行完成射频合规与安全评估**。
+
+### 版本历史
+
+| 版本 | 内容 |
+|---|---|
+| v0.0.1-demo | 首个公开演示版：调制、接收、文件传输、SDR 接口 |
+| v0.0.2-demo | 只整理目录与文档，不改协议 |
+| v0.0.3-demo | 声学链路、手台 FM 预设、文本分段与异或校验 |
+| v0.0.4-demo | 低信噪比捕获修正、噪声口径修正、README 插图与数据表 |
+
+### 如何引用
+
+```bibtex
+@misc{ftsk2026,
+  title  = {FTSK: Frequency Trajectory Shift Keying reference implementation},
+  author = {FTSK contributors},
+  year   = {2026},
+  note   = {v0.0.4-demo, https://github.com/tomatoOyster/FTSK}
+}
+```
+
+许可证尚未确定，引用只表示来源；商业或再分发使用前请先联系作者。
+
