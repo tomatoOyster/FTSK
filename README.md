@@ -1,10 +1,10 @@
 # FTSK  频迹键控收发机
 
-**v0.0.4-demo** · Python ≥ 3.10 · NumPy（麦克风采集可选安装 sounddevice）
+**v0.0.5-demo** · Python ≥ 3.10 · NumPy（麦克风采集可选安装 sounddevice）
 
-[![version](https://img.shields.io/badge/version-v0.0.4--demo-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-v0.0.5--demo-blue)](CHANGELOG.md)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB)](requirements.txt)
-[![tests](https://img.shields.io/badge/tests-73%20passed-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-80%20passed-brightgreen)](tests/)
 [![radio](https://img.shields.io/badge/physical%20RF-not%20yet%20measured-lightgrey)](docs/HARDWARE.md)
 
 **频迹键控**（Frequency Trajectory Shift Keying，FTSK）是一种频率轨迹调制：一个符号由多段等长单音组成，
@@ -370,13 +370,16 @@ FTSK/
 ├── audio_rx.py             h 周期/单音的声学接收机（抗房间混响）
 ├── audio_decode.py         从麦克风或 WAV 解 FTSK（可选依赖 sounddevice）
 ├── audio_link.py           音频链路探针与到达率统计
+├── fec.py                  可选帧内 FEC：交织 Hamming / RS 封装
+├── rs.py                   GF(256) Reed-Solomon(32,24) 编解码
+├── merge.py                按消息 ID 跨次合并段并集
 ├── modem.py / demo_cn.py / selftest.py / soak.py / evidence.py
 ├── io_helpers.py           原子写入与别名保护
 ├── release_check.py        发布包构建与校验
 │
 ├── docs/                   全部说明文档
 │   └── img/                README 插图（由 bench/figures.py 生成）
-├── tests/                  69 项回归测试
+├── tests/                  80 项回归测试
 ├── examples/               参考载荷与参考 IQ
 ├── fixtures/               历史版本归档（用于回归对照）
 ├── evidence/               长跑记录、验收日志
@@ -456,15 +459,23 @@ FTSK/
 
 ### 可选帧内 FEC
 
-`--fec hamming74|hamming1511` 把每帧的 32 字节换成交织 Hamming 码字：用户数据从
-32 字节降到 16（Hamming(7,4)）或 21 字节（Hamming(15,11)），能纠正每帧一个 9 比特符号突发。
-码字按列交织，一个符号错误被摊成 9 个码字各错 1 比特，正好在纠错能力内；纠错后再用外层 CRC-16 判定。
+三种码，默认关闭：
 
-**接收端默认自动识别**：`audio_decode.py` 的 `--fec` 默认 `auto`，每帧先按明文校验，载荷不像明文
-（首字节不是 0xF7/0xF8/0xFA）就尝试 FEC 解码并用外层 CRC 判定——不需要知道发射端选了哪种。
-手动 `--fec off|hamming74|hamming1511` 强制单一模式，优先级高于自动。发射端默认 `auto`（即发明文），
-只有手动 `--fec hamming1511` 才真正编码。判定依据是**内容**而非 CRC：发射端对 FEC 帧也会算帧级 CRC，
-两种帧的 CRC 都有效，区别只在载荷首字节是不是帧头标记。
+| 方案 | 用户字节/帧 | 纠错能力 | 码率 |
+|---|---:|---|---:|
+| 无 FEC | 32 | — | 1.00 |
+| Hamming(7,4) | 16 | 每码字 1 比特，列交织后每帧 1 个符号突发 | 0.50 |
+| Hamming(15,11) | 21 | 同上 | 0.73 |
+| **RS(32,24)** | **22** | **每码字 4 个错字节** | **0.75** |
+
+Hamming 的码字按列交织：一个 9 比特符号错误被摊成 9 个码字各错 1 比特，正好在纠错能力内。
+RS 在 GF(256) 上，一个符号错误只污染 1–2 个字节，4 字节余量能吃下 2 个符号错误——所以低信噪比下
+它最强。
+
+**接收端自动识别**（`--fec auto`，默认）：每帧先看载荷首字节，是帧头标记（0xF7/0xF8/0xF9/0xFB/0xFA）
+且段号合法就按明文用帧级 CRC 判定；否则依次尝试 RS、Hamming(15,11)、Hamming(7,4)，用外层 CRC 判定。
+判定依据是**内容**而不是 CRC——发射端对 FEC 帧同样计算帧级 CRC，两种帧的 CRC 都有效。手动
+`--fec off|hamming74|hamming1511|rs` 强制单一模式，优先级高于 auto；发射端 `auto` 等同发明文。
 
 ### 消息 ID 与跨次合并
 
@@ -477,33 +488,37 @@ python audio_decode.py --fm --seconds 20 --merge sound/merged
 ```
 
 `--merge DIR` 把每次收到的段按 ID 存成 `DIR/<ID>.json` 并取并集；同一 ID 的段只增不减，总段数变了
-说明 ID 碰撞或换了消息，自动重新开始。这样 −13 dB 下单次只有约 15% 全文的情况，可以靠 3–5 次接收凑齐。
+说明 ID 碰撞或换了消息，自动重新开始。−13 dB 下无 FEC 单次只有 19/100 能拼全，三次接收后到 84/100；
+用 RS 则单次就是 99/100（见下表）。
 
 代价是每段文字从 29 字节减到 27（FEC 下 16/21 减到 11/16），空中时间多约 7%。旧格式（无 ID）仍可解码，
 新发射端只发新格式。
 
+### FEC 与帧级 CRC 的关系
+
 帧级 CRC 与 FEC 互斥——PHY 的 CRC 保护的是编码后的 32 字节，任何比特错都会整帧拒收，所以
 FEC 模式下接收端只查 7 位填充位、把码字原样取出来纠错，最后由外层 CRC 决定取舍。
 
-| 带内 SNR | 无 FEC | Hamming(7,4) | Hamming(15,11) |
+单帧成功率（每档 100 次，括号内是 95% Wilson 区间）：
+
+| 带内 SNR | 无 FEC | Hamming(15,11) | RS(32,24) |
 |---:|---|---|---|
-| −12 dB | **29.6 B/帧** | 16.0 | 20.5 |
-| −13 dB | 16.8 | 14.8 | **18.4** |
-| −14 dB | 1.6 | **9.6** | 6.8 |
+| −12 dB | 91%（84–95） | 100%（96–100） | 100%（96–100） |
+| −13 dB | 61%（51–70） | 89%（81–94） | **98%（93–99）** |
+| −14 dB | 11%（6–19） | 45%（36–55） | **70%（60–78）** |
+| −15 dB | 1%（0.2–5） | 1%（0.2–5） | **9%（5–16）** |
 
-另有更强的 **RS(32,24)**（`--fec rs`，GF(256)，每帧纠 4 个错字节，用户数据 22 字节，码率 0.75）。
-单帧成功率（每档 100 次，95% 置信区间）：−12 dB 100%（96–100%）、−13 dB 98%（93–99%）、
-−14 dB 70%（60–78%）；同条件下 Hamming(15,11) 是 100/89/45%，无 FEC 是 91/61/11%。
-消息级更明显：−13 dB 同一句话用 RS 发一次（9 帧，64 秒）单次拼全 **99/100**，Hamming(15,11) 是
-85/100，无 FEC 只有 19/100、三次接收也才 84/100。再往下：−14 dB 三次接收 RS 拼全 **74/100**
-（Hamming 23/100，无 FEC 0/100）；**−15 dB 三种方案都是 0/100**，RS 单帧只剩 9%、每次接收平均
-1.25 段——这是不可用区间，需要更多次合并或提高发射功率。
+消息级（同一句 111 字节，每组最多收 3 次，100 组）：
 
-（“有效字节/帧”＝帧成功率 × 每帧用户数据；每档 40 帧。）但注意这不是端到端消息率：同一句话在 FEC
-模式下要多发 1.8–2.4 倍的帧。用 30 个配对噪声种子、按空中时间归一重测，−13 dB 下三种模式的“全文/
-分钟”分别是无 FEC 0.28、Hamming(7,4) 0.19、Hamming(15,11) 0.28——**Hamming 在 −13 dB 并不提高完整
-消息率**；−14 dB 三种模式都是 0/30，只能给出碎片。所以 Hamming 默认关闭：它的价值是掉到门限以下时
-“还能看到部分文字”，不是常规配置。更强的 RS 码则不同，见下一节。
+| 带内 SNR | 无 FEC | Hamming(15,11) | RS(32,24) |
+|---:|---|---|---|
+| −13 dB | 84/100（76–90） | 100/100（96–100） | 100/100（96–100） |
+| −14 dB | 0/100（≤3.7） | 23/100（16–32） | **74/100（65–82）** |
+| −15 dB | 0/100（≤3.7） | 0/100（≤3.7） | 0/100（≤3.7） |
+
+单次接收就拼全：−13 dB 时 RS 99/100、Hamming(15,11) 85/100、无 FEC 19/100。所以 **−13 dB 以下优先
+用 RS**；Hamming 只在帧极短、想省几十毫秒时才有意义。−15 dB 三种方案三次都凑不齐，是这条音频链路的
+实用下限之外。
 
 ![单音长度对比](docs/img/tones.png)
 
@@ -520,7 +535,7 @@ FEC 模式下接收端只查 7 位填充位、把码字原样取出来纠错，�
 |---|---|
 | 音频流式解码 | 只能整段离线解（FFT 重采样需要整段录音），没有实时流 |
 | 音频自动增益 / 均衡 | 只做峰值归一，没有 AGC、没有频响均衡 |
-| 跨次接收合并 | 分段有编号，可以人工拼；没有自动合并多次录音的段并集 |
+| 跨次接收合并 | **已支持**（`--merge DIR`，按消息 ID 取段并集） |
 | 音频文件传输 | FT/1 文件协议只走 IQ 通道，尚未接到音频层 |
 | 多节点组网 / 重传调度 | 未实现，一拍一发 |
 | 加密与身份认证 | 未实现；CRC 只防误码，不防篡改 |
@@ -533,11 +548,12 @@ FEC 模式下接收端只查 7 位填充位、把码字原样取出来纠错，�
 - 512 个符号的无噪声 IQ 往返、61,440 种单段错判、3,072 种双段擦除恢复
 - 未知起点、随机初相、±6 kHz 频偏、分块长度任意时的连续流盲收
 - 50 分钟长跑与每档 1,200 包的误包率统计
-- 69 项 Python 回归 + 4 组 C++ 互通测试，可在干净解压目录一键复验
+- 80 项 Python 回归 + 4 组 C++ 互通测试，可在干净解压目录一键复验
 - 设备滤波带边损失的真实反例（0/96）与修复（24/24）
 - 文件级 SHA-256 校验、原子发布、硬链接别名与 fsync 失败的输入保护
 - 声学链路：1 周期/音必失、8 周期/音可解；分段重排与异或校验修复
-- 音频带内信噪比 −10 dB 下 60/60 全文；−12 dB 约 90%
+- −13 dB 用 RS 单次接收拼全 99/100；无 FEC 单次 19/100、三次 84/100
+- −14 dB 三次接收 RS 拼全 74/100；−15 dB 三种方案均为 0/100（不可用区）
 
 **未验证**
 
@@ -615,7 +631,7 @@ FEC 模式下接收端只查 7 位填充位、把码字原样取出来纠错，�
 ## 复现与测试
 
 ```powershell
-python -m unittest discover -v      # 73 项回归
+python -m unittest discover -v      # 80 项回归
 python selftest.py                  # 参考向量 + 文件收发自检
 python bench/waterfall.py --out bench/waterfall-new.json   # 误包率曲线（约 5 分钟）
 python bench/figures.py             # 重新生成 README 插图
@@ -626,15 +642,15 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic cpp/ftsk.cpp -o cpp/ftsk.exe   # 见
 每条结果都带有生成时的源码 SHA-256。发布包构建与校验：
 
 ```powershell
-python release_check.py build FTSK-0.0.4-source.zip
-python release_check.py verify FTSK-0.0.4-source.zip
+python release_check.py build FTSK-0.0.5-source.zip
+python release_check.py verify FTSK-0.0.5-source.zip
 ```
 
 ---
 
 ## 版本与许可
 
-当前版本 **v0.0.4-demo**，变更见 [CHANGELOG](CHANGELOG.md)。仓库尚未声明开源许可证，默认保留所有权利；
+当前版本 **v0.0.5-demo**，变更见 [CHANGELOG](CHANGELOG.md)。仓库尚未声明开源许可证，默认保留所有权利；
 如需复用请先联系作者。物理层设计可自由用于研究与评估，但**投入使用前必须自行完成射频合规与安全评估**。
 
 ### 版本历史
@@ -645,6 +661,7 @@ python release_check.py verify FTSK-0.0.4-source.zip
 | v0.0.2-demo | 只整理目录与文档，不改协议 |
 | v0.0.3-demo | 声学链路、手台 FM 预设、文本分段与异或校验 |
 | v0.0.4-demo | 低信噪比捕获修正、噪声口径修正、README 插图与数据表 |
+| v0.0.5-demo | 可选 FEC（Hamming/RS）、自动识别、消息 ID 与跨次合并、相位斜率定时 |
 
 ### 如何引用
 
@@ -653,7 +670,7 @@ python release_check.py verify FTSK-0.0.4-source.zip
   title  = {FTSK: Frequency Trajectory Shift Keying reference implementation},
   author = {FTSK contributors},
   year   = {2026},
-  note   = {v0.0.4-demo, https://github.com/tomatoOyster/FTSK}
+  note   = {v0.0.5-demo, https://github.com/tomatoOyster/FTSK}
 }
 ```
 
